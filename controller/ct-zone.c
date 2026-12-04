@@ -348,6 +348,7 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
             }
             if (!ovs_zone->n_limit || *ovs_zone->limit != ct_zone->limit) {
                 ovsrec_ct_zone_set_limit(ovs_zone, &ct_zone->limit, 1);
+                ct_zones_synced = false;
             }
         }
 
