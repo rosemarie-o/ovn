@@ -1033,6 +1033,8 @@ ctrl_register_ovs_idl(struct ovsdb_idl *ovs_idl)
     ovsdb_idl_add_column(ovs_idl, &ovsrec_interface_col_link_state);
     ovsdb_idl_add_table(ovs_idl, &ovsrec_table_ct_zone);
     ovsdb_idl_add_column(ovs_idl, &ovsrec_ct_zone_col_limit);
+    ovsdb_idl_add_column(ovs_idl, &ovsrec_open_vswitch_col_next_cfg);
+    ovsdb_idl_add_column(ovs_idl, &ovsrec_open_vswitch_col_cur_cfg);
 
     chassis_register_ovs_idl(ovs_idl);
     encaps_register_ovs_idl(ovs_idl);
@@ -8508,6 +8510,31 @@ ovsdb_idl_loop_next_cfg_inc(struct ovsdb_idl_loop *idl_loop)
     }
 }
 
+/* Returns true if ovs-vswitchd has assigned an ofport number to every
+ * interface in 'port'. */
+static bool
+all_ofports_assigned(const struct ovsrec_bridge *br)
+{
+    for (size_t i = 0; i < br->n_ports; i++) {
+        const struct ovsrec_port *port = br->ports[i];
+
+        for (size_t j = 0; j < port->n_interfaces; j++) {
+            const struct ovsrec_interface *iface = port->interfaces[j];
+            /* An ofport of 0 means that it has not been assigned yet and
+             * -1 means that ovs-vswitchd failed to add the interface. */
+            if (!iface->n_ofport || *iface->ofport < 1) {
+                return false;
+            }
+        }
+    }
+    return true;
+
+    /* Ok for this function if I pass in br_int I should be able to grab a
+     * shash of all the ports and then loop over it and check it. Also ig I
+     * don't need to run this function unless synced is true. */
+
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -8963,8 +8990,25 @@ main(int argc, char *argv[])
         pinctrl_update_swconn(br_int_remote.target,
                               br_int_remote.probe_interval);
 
+        /* This should be true when ovn-controller is waiting on a txn it sent
+         * to OVS to be fully applied by OVS. Only then can we increment
+         * next_cfg, and wait for the config to be applied, before finally
+         * incrementing nb_cfg. */
+        bool increment_next_cfg = false;
+
         /* Enable ACL matching for double tagged traffic. */
         if (ovs_idl_txn && cfg) {
+            /* read and verify here
+             * also add a flag for whether to increment, don't increment regardless
+             * because many txns are just setting external ids, ovn-installed, etc */
+            /* The read & verify of read-verify-write. */
+            /* Move increment to later! */
+            /* ACTUALLY: I think I need to add the read and verify to later
+             * because then I can get the most updated value right before the
+             * increment. Becasue it should be okay if it's increased, as long
+             * as I actually increment it to +1 of the absolute most recent
+             * value. Right? */
+
             int vlan_limit = smap_get_int(
                 &cfg->other_config, "vlan-limit", -1);
             if (vlan_limit != 0) {
@@ -9078,7 +9122,7 @@ main(int argc, char *argv[])
                                                              chassis->name);
                         sset_destroy(&tmp);
                     }
-                    encaps_run(ovs_idl_txn, ovnsb_idl_txn, br_int,
+                    bool encaps_synced = encaps_run(ovs_idl_txn, ovnsb_idl_txn, br_int,
                                sbrec_chassis_table_get(ovnsb_idl_loop.idl),
                                chassis,
                                sbg,
@@ -9086,6 +9130,8 @@ main(int argc, char *argv[])
                                &transport_zones,
                                bridge_table,
                                is_ha_chassis_member);
+
+                    increment_next_cfg |= !encaps_synced;
 
                     ovn_netlink_notifiers_run();
 
@@ -9143,15 +9189,16 @@ main(int argc, char *argv[])
                         if (ct_zones_data) {
                             stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                             time_msec());
-                            ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
+                            bool ct_zones_synced = ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
                                             &ct_zones_data->ctx);
                             stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                            time_msec());
+                            increment_next_cfg |= !ct_zones_synced;
                         }
                         if (bfd_chassis_data) {
                             stopwatch_start(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
-                            bfd_run(
+                            bool bfd_synced = bfd_run(
                                 ovsrec_interface_table_get(ovs_idl_loop.idl),
                                 br_int, &bfd_chassis_data->bfd_chassis,
                                 chassis, sbrec_sb_global_table_get(
@@ -9160,21 +9207,21 @@ main(int argc, char *argv[])
                             );
                             stopwatch_stop(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
+                            increment_next_cfg |= !bfd_synced;
                         }
                     }
-
-                    bool patch_ports_synced = true;
 
                     runtime_data = engine_get_data(&en_runtime_data);
                     if (runtime_data) {
                         stopwatch_start(PATCH_RUN_STOPWATCH_NAME, time_msec());
-                        patch_ports_synced = patch_run(
+                        bool patch_ports_synced = patch_run(
                             ovs_idl_txn, sbrec_port_binding_by_type,
                             ovsrec_bridge_table_get(ovs_idl_loop.idl),
                             ovsrec_open_vswitch_table_get(ovs_idl_loop.idl),
                             ovsrec_port_by_name, br_int, chassis,
                             &runtime_data->local_datapaths);
                         stopwatch_stop(PATCH_RUN_STOPWATCH_NAME, time_msec());
+                        increment_next_cfg |= !patch_ports_synced;
 
                         if (vif_plug_provider_has_providers() && ovs_idl_txn) {
                             struct vif_plug_ctx_in vif_plug_ctx_in = {
@@ -9288,11 +9335,12 @@ main(int argc, char *argv[])
                             }
                         }
                         if (ovs_idl_txn) {
-                            update_qos(sbrec_port_binding_by_name, ovs_idl_txn,
+                            bool update_qos_synced = update_qos(sbrec_port_binding_by_name, ovs_idl_txn,
                                        ovsrec_port_by_qos,
                                        ovsrec_qos_table_get(ovs_idl_loop.idl),
                                        &runtime_data->qos_map,
                                        ovs_table, bridge_table);
+                            increment_next_cfg |= !update_qos_synced;
                         }
                     }
 
@@ -9302,10 +9350,17 @@ main(int argc, char *argv[])
                                      chassis, mac_cache_data);
                     }
 
-                    /* Wait for patch ports to be installed and synced before
-                     * incrementing nb_cfg so that --wait=hv properly waits
-                     * for patch ports. */
-                    if (patch_ports_synced) {
+                    if (increment_next_cfg && cfg && ovs_idl_txn) {
+                        /* Also increment next_cfg. */
+                        ovsrec_open_vswitch_verify_next_cfg(cfg);
+                        ovsrec_open_vswitch_set_next_cfg(cfg, cfg->next_cfg + 1);
+                    }
+
+                    /* Wait for config to be applied to OVS before incrementing
+                     * nb_cfg so --wait=hv actually waits for things like patch
+                     * ports, geneve tunnels, etc. */
+                    if (all_ofports_assigned(br_int) &&
+                        cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
                          * and pair them through the barrier ack so the
                          * eventual completion can be attributed to the
@@ -9465,6 +9520,7 @@ main(int argc, char *argv[])
         }
 
         int ovs_txn_status = ovsdb_idl_loop_commit_and_wait(&ovs_idl_loop);
+
         if (!ovs_txn_status) {
             /* The transaction failed. */
             vif_plug_clear_deleted(

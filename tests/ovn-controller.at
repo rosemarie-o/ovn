@@ -4141,6 +4141,7 @@ OVS_WAIT_UNTIL([
 ])
 
 # Make sure controller logs have correct number of transactions.
+# Account for txns incrementing next_cfg as well. ACTUALLY IDK
 OVS_WAIT_FOR_OUTPUT([grep -c "transact" hv2/ovn-controller.log], [0], [2
 ])
 OVS_WAIT_FOR_OUTPUT([grep -c "transact" hv1/ovn-controller.log], [0], [1

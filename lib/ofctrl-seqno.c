@@ -23,6 +23,17 @@
 
 #define VECTOR_THRESHOLD 1024
 
+struct ofctrl_seqno {
+    /* Last sequence number request sent to OVS. */
+    uint64_t ofctrl_req_seqno;
+
+    /* Per application seqno type states. */
+    struct vector ofctrl_seqno_states;
+
+    /* List of in flight sequence number updates. */
+    struct vector ofctrl_seqno_updates;
+};
+
 /* A sequence number update request, i.e., when the barrier corresponding to
  * the 'flow_cfg' sequence number is replied to by OVS then it is safe
  * to inform the application that the 'req_cfg' seqno has been processed.
