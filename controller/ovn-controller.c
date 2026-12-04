@@ -8543,11 +8543,6 @@ all_ofports_assigned(const struct ovsrec_bridge *br)
         }
     }
     return true;
-
-    /* Ok for this function if I pass in br_int I should be able to grab a
-     * shash of all the ports and then loop over it and check it. Also ig I
-     * don't need to run this function unless synced is true. */
-
 }
 
 int
@@ -9005,25 +9000,13 @@ main(int argc, char *argv[])
         pinctrl_update_swconn(br_int_remote.target,
                               br_int_remote.probe_interval);
 
-        /* This should be true when ovn-controller is waiting on a txn it sent
-         * to OVS to be fully applied by OVS. Only then can we increment
-         * next_cfg, and wait for the config to be applied, before finally
-         * incrementing nb_cfg. */
+        /* Increment next_cfg to signal that ovn-controller has applied some
+         * changes to OVS. Wait for cur_cfg to catch up (i.e. ovs-vswitchd
+         * has installed them) before incrementing next_cfg. */
         bool increment_next_cfg = false;
 
         /* Enable ACL matching for double tagged traffic. */
         if (ovs_idl_txn && cfg) {
-            /* read and verify here
-             * also add a flag for whether to increment, don't increment regardless
-             * because many txns are just setting external ids, ovn-installed, etc */
-            /* The read & verify of read-verify-write. */
-            /* Move increment to later! */
-            /* ACTUALLY: I think I need to add the read and verify to later
-             * because then I can get the most updated value right before the
-             * increment. Becasue it should be okay if it's increased, as long
-             * as I actually increment it to +1 of the absolute most recent
-             * value. Right? */
-
             int vlan_limit = smap_get_int(
                 &cfg->other_config, "vlan-limit", -1);
             if (vlan_limit != 0) {
@@ -9372,8 +9355,8 @@ main(int argc, char *argv[])
                     }
 
                     /* Wait for config to be applied to OVS before incrementing
-                     * nb_cfg so --wait=hv actually waits for things like patch
-                     * ports, geneve tunnels, etc. */
+                     * nb_cfg so --wait=hv actually waits for patch ports,
+                     * geneve tunnels, etc. */
                     if (all_ofports_assigned(br_int) &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
