@@ -8522,7 +8522,7 @@ all_ofports_assigned(const struct ovsrec_bridge *br)
             const struct ovsrec_interface *iface = port->interfaces[j];
             /* An ofport of 0 means that it has not been assigned yet and
              * -1 means that ovs-vswitchd failed to add the interface. */
-            if (!iface->n_ofport || *iface->ofport < 1) {
+            if (!iface->n_ofport || *iface->ofport == 0) {
                 return false;
             }
         }
