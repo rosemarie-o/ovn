@@ -8995,456 +8995,463 @@ main(int argc, char *argv[])
             store_chassis_index_if_needed(ovs_table);
         }
 
-        if (ovsdb_idl_has_ever_connected(ovnsb_idl_loop.idl) &&
-            northd_version_match && cfg) {
+        if (!ovsdb_idl_has_ever_connected(ovnsb_idl_loop.idl) ||
+            !northd_version_match || !cfg) {
+            goto unixctl_run;
+        }
 
-            /* Unconditionally remove all deleted lflows from the lflow
-             * cache.
-             */
-            if (lflow_cache_is_enabled(ctrl_engine_ctx.lflow_cache)) {
-                lflow_handle_cached_flows(
-                    ctrl_engine_ctx.lflow_cache,
-                    sbrec_logical_flow_table_get(ovnsb_idl_loop.idl));
+        /* Unconditionally remove all deleted lflows from the lflow
+         * cache.
+         */
+        if (lflow_cache_is_enabled(ctrl_engine_ctx.lflow_cache)) {
+            lflow_handle_cached_flows(
+                ctrl_engine_ctx.lflow_cache,
+                sbrec_logical_flow_table_get(ovnsb_idl_loop.idl));
+        }
+
+        /* Contains the transport zones that this Chassis belongs to */
+        struct sset transport_zones = SSET_INITIALIZER(&transport_zones);
+        sset_from_delimited_string(&transport_zones,
+            get_transport_zones(ovsrec_open_vswitch_table_get(
+                                ovs_idl_loop.idl)), ",");
+
+        const char *chassis_id = get_ovs_chassis_id(ovs_table);
+        const struct sbrec_chassis *chassis = NULL;
+        const struct sbrec_chassis_private *chassis_private = NULL;
+        if (chassis_id) {
+            chassis = chassis_run(ovnsb_idl_txn, sbrec_chassis_by_name,
+                                  sbrec_chassis_private_by_name,
+                                  ovs_table, chassis_id,
+                                  br_int, &transport_zones,
+                                  &chassis_private,
+                                  sbrec_encaps_index_by_ip_and_type);
+        }
+
+        /* If any OVS feature support changed, force a full recompute.
+         * 'br_int_dp' is valid only if an OVS transaction is possible.
+         */
+        if (ovs_idl_txn
+            && ovs_feature_support_run(br_int_dp ?
+                                       &br_int_dp->capabilities : NULL,
+                                       br_int_remote.target,
+                                       br_int_remote.probe_interval)) {
+            VLOG_INFO("OVS feature set changed, force recompute.");
+            engine_set_force_recompute(engine);
+
+            struct ed_type_lflow_output *lflow_out_data =
+                engine_get_internal_data(&en_lflow_output);
+
+            ovn_extend_table_reinit(&group_table,
+                                    ovs_feature_max_select_groups_get());
+            ovn_extend_table_reinit(&lflow_out_data->meter_table,
+                                    ovs_feature_max_meters_get());
+        }
+
+        if (!br_int) {
+            goto engine_status;
+        }
+
+        ct_zones_data = engine_get_data(&en_ct_zones);
+        if (ofctrl_run(br_int_remote.target,
+                       br_int_remote.probe_interval,
+                       ct_zones_data ? &ct_zones_data->ctx.pending
+                                     : NULL,
+                       tracked_acl_ids)) {
+            static struct vlog_rate_limit rl
+                    = VLOG_RATE_LIMIT_INIT(1, 1);
+
+            VLOG_INFO_RL(&rl, "OVS OpenFlow connection reconnected,"
+                              "force recompute.");
+            engine_set_force_recompute(engine);
+        }
+
+        const struct sbrec_sb_global *sbg =
+            sbrec_sb_global_first(ovnsb_idl_loop.idl);
+        if (!chassis || !sbg || !ovs_feature_set_discovered()) {
+            goto engine_status;
+        }
+
+        bool is_ha_chassis_member;
+        if (bfd_chassis_data && bfd_chassis_data->is_computed) {
+            is_ha_chassis_member = sset_contains(
+                &bfd_chassis_data->bfd_chassis,
+                chassis->name);
+        } else {
+            struct sset tmp = SSET_INITIALIZER(&tmp);
+            bfd_calculate_chassis(
+                 chassis, sbrec_ha_chassis_group_table_get(
+                      ovnsb_idl_loop.idl),
+                 &tmp);
+            is_ha_chassis_member = sset_contains(&tmp,
+                                                 chassis->name);
+            sset_destroy(&tmp);
+        }
+        encaps_run(ovs_idl_txn, ovnsb_idl_txn, br_int,
+                   sbrec_chassis_table_get(ovnsb_idl_loop.idl),
+                   chassis,
+                   sbg,
+                   ovs_table,
+                   &transport_zones,
+                   bridge_table,
+                   is_ha_chassis_member);
+
+        ovn_netlink_notifiers_run();
+
+        struct ed_type_host_if_monitor *hifm =
+            engine_get_internal_data(&en_host_if_monitor);
+        hifm->changed = host_if_monitor_run();
+
+        struct ed_type_route_exchange_status *rt_res =
+            engine_get_internal_data(&en_route_exchange_status);
+        rt_res->netlink_trigger_run =
+            !!route_exchange_status_run();
+
+        struct ed_type_neighbor_exchange_status *neigh_res =
+            engine_get_internal_data(&en_neighbor_exchange_status);
+        neigh_res->netlink_trigger_run =
+            neighbor_exchange_retry_due();
+
+        stopwatch_start(CONTROLLER_LOOP_STOPWATCH_NAME,
+                        time_msec());
+
+        /* Recompute is not allowed in following cases: */
+        /* 1. No ovnsb_idl_txn  */
+        /* Even if there's no SB DB transaction available,
+        * try to run the engine so that we can handle any
+        * incremental changes that don't require a recompute.
+        * If a recompute is required, the engine will cancel,
+        * triggerring a full run in the next iteration.
+        */
+        /* 2. ofctrl_has_backlog */
+        /* When there are in-flight messages pending to
+         * ovs-vswitchd, we should hold on recomputing so
+         * that the previous flow installations won't be
+         * delayed.  However, we still want to try if
+         * recompute is not needed and we can quickly
+         * incrementally process the new changes, to avoid
+         * unnecessarily forced recomputes later on.  This
+         * is because the OVSDB change tracker cannot
+         * preserve tracked changes across iterations.  If
+         * change tracking is improved, we can simply skip
+         * this round of engine_run and continue processing
+         * acculated changes incrementally later when
+         * ofctrl_has_backlog() returns false. */
+
+        bool recompute_allowed = (ovnsb_idl_txn &&
+                                  !ofctrl_has_backlog());
+        engine_run(engine, &eng_ctx, recompute_allowed);
+        tracked_acl_ids = engine_get_data(&en_acl_id);
+
+        stopwatch_stop(CONTROLLER_LOOP_STOPWATCH_NAME,
+                       time_msec());
+
+        ct_zones_data = engine_get_data(&en_ct_zones);
+        bfd_chassis_data = engine_get_data(&en_bfd_chassis);
+        if (ovs_idl_txn) {
+            if (ct_zones_data) {
+                stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
+                                time_msec());
+                ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
+                                &ct_zones_data->ctx);
+                stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
+                               time_msec());
             }
-
-            /* Contains the transport zones that this Chassis belongs to */
-            struct sset transport_zones = SSET_INITIALIZER(&transport_zones);
-            sset_from_delimited_string(&transport_zones,
-                get_transport_zones(ovsrec_open_vswitch_table_get(
-                                    ovs_idl_loop.idl)), ",");
-
-            const char *chassis_id = get_ovs_chassis_id(ovs_table);
-            const struct sbrec_chassis *chassis = NULL;
-            const struct sbrec_chassis_private *chassis_private = NULL;
-            if (chassis_id) {
-                chassis = chassis_run(ovnsb_idl_txn, sbrec_chassis_by_name,
-                                      sbrec_chassis_private_by_name,
-                                      ovs_table, chassis_id,
-                                      br_int, &transport_zones,
-                                      &chassis_private,
-                                      sbrec_encaps_index_by_ip_and_type);
+            if (bfd_chassis_data) {
+                stopwatch_start(
+                    BFD_RUN_STOPWATCH_NAME, time_msec());
+                bfd_run(
+                    ovsrec_interface_table_get(ovs_idl_loop.idl),
+                    br_int, &bfd_chassis_data->bfd_chassis,
+                    chassis, sbrec_sb_global_table_get(
+                        ovnsb_idl_loop.idl),
+                    ovs_table
+                );
+                stopwatch_stop(
+                    BFD_RUN_STOPWATCH_NAME, time_msec());
             }
+        }
 
-            /* If any OVS feature support changed, force a full recompute.
-             * 'br_int_dp' is valid only if an OVS transaction is possible.
-             */
-            if (ovs_idl_txn
-                && ovs_feature_support_run(br_int_dp ?
-                                           &br_int_dp->capabilities : NULL,
-                                           br_int_remote.target,
-                                           br_int_remote.probe_interval)) {
-                VLOG_INFO("OVS feature set changed, force recompute.");
-                engine_set_force_recompute(engine);
+        bool patch_ports_synced = true;
 
-                struct ed_type_lflow_output *lflow_out_data =
-                    engine_get_internal_data(&en_lflow_output);
+        runtime_data = engine_get_data(&en_runtime_data);
+        if (runtime_data) {
+            stopwatch_start(PATCH_RUN_STOPWATCH_NAME, time_msec());
+            patch_ports_synced = patch_run(
+                ovs_idl_txn, sbrec_port_binding_by_type,
+                ovsrec_bridge_table_get(ovs_idl_loop.idl),
+                ovsrec_open_vswitch_table_get(ovs_idl_loop.idl),
+                ovsrec_port_by_name, br_int, chassis,
+                &runtime_data->local_datapaths);
+            stopwatch_stop(PATCH_RUN_STOPWATCH_NAME, time_msec());
 
-                ovn_extend_table_reinit(&group_table,
-                                        ovs_feature_max_select_groups_get());
-                ovn_extend_table_reinit(&lflow_out_data->meter_table,
-                                        ovs_feature_max_meters_get());
+            if (vif_plug_provider_has_providers() && ovs_idl_txn) {
+                struct vif_plug_ctx_in vif_plug_ctx_in = {
+                    .ovs_idl_txn = ovs_idl_txn,
+                    .sbrec_port_binding_by_name =
+                        sbrec_port_binding_by_name,
+                    .sbrec_port_binding_by_requested_chassis =
+                        sbrec_port_binding_by_requested_chassis,
+                    .ovsrec_port_by_interfaces =
+                        ovsrec_port_by_interfaces,
+                    .ovsrec_interface_by_name =
+                        ovsrec_interface_by_name,
+                    .ovs_table = ovs_table,
+                    .br_int = br_int,
+                    .iface_table =
+                        ovsrec_interface_table_get(
+                                        ovs_idl_loop.idl),
+                    .chassis_rec = chassis,
+                    .local_bindings =
+                            &runtime_data->lbinding_data.bindings,
+                };
+                struct vif_plug_ctx_out vif_plug_ctx_out = {
+                    .deleted_iface_ids =
+                        &vif_plug_deleted_iface_ids,
+                    .changed_iface_ids =
+                        &vif_plug_changed_iface_ids,
+                };
+                stopwatch_start(VIF_PLUG_RUN_STOPWATCH_NAME,
+                                time_msec());
+                vif_plug_run(&vif_plug_ctx_in,
+                             &vif_plug_ctx_out);
+                stopwatch_stop(VIF_PLUG_RUN_STOPWATCH_NAME,
+                               time_msec());
             }
-
-            if (br_int) {
-                ct_zones_data = engine_get_data(&en_ct_zones);
-                if (ofctrl_run(br_int_remote.target,
-                               br_int_remote.probe_interval,
-                               ct_zones_data ? &ct_zones_data->ctx.pending
-                                             : NULL,
-                               tracked_acl_ids)) {
-                    static struct vlog_rate_limit rl
-                            = VLOG_RATE_LIMIT_INIT(1, 1);
-
-                    VLOG_INFO_RL(&rl, "OVS OpenFlow connection reconnected,"
-                                      "force recompute.");
-                    engine_set_force_recompute(engine);
-                }
-
-                const struct sbrec_sb_global *sbg =
-                    sbrec_sb_global_first(ovnsb_idl_loop.idl);
-                if (chassis && sbg && ovs_feature_set_discovered()) {
-                    bool is_ha_chassis_member;
-                    if (bfd_chassis_data && bfd_chassis_data->is_computed) {
-                        is_ha_chassis_member = sset_contains(
-                            &bfd_chassis_data->bfd_chassis,
-                            chassis->name);
-                    } else {
-                        struct sset tmp = SSET_INITIALIZER(&tmp);
-                        bfd_calculate_chassis(
-                             chassis, sbrec_ha_chassis_group_table_get(
-                                  ovnsb_idl_loop.idl),
-                             &tmp);
-                        is_ha_chassis_member = sset_contains(&tmp,
-                                                             chassis->name);
-                        sset_destroy(&tmp);
-                    }
-                    encaps_run(ovs_idl_txn, ovnsb_idl_txn, br_int,
-                               sbrec_chassis_table_get(ovnsb_idl_loop.idl),
-                               chassis,
-                               sbg,
-                               ovs_table,
-                               &transport_zones,
-                               bridge_table,
-                               is_ha_chassis_member);
-
-                    ovn_netlink_notifiers_run();
-
-                    struct ed_type_host_if_monitor *hifm =
-                        engine_get_internal_data(&en_host_if_monitor);
-                    hifm->changed = host_if_monitor_run();
-
-                    struct ed_type_route_exchange_status *rt_res =
-                        engine_get_internal_data(&en_route_exchange_status);
-                    rt_res->netlink_trigger_run =
-                        !!route_exchange_status_run();
-
-                    struct ed_type_neighbor_exchange_status *neigh_res =
-                        engine_get_internal_data(&en_neighbor_exchange_status);
-                    neigh_res->netlink_trigger_run =
-                        neighbor_exchange_retry_due();
-
-                    stopwatch_start(CONTROLLER_LOOP_STOPWATCH_NAME,
-                                    time_msec());
-
-                    /* Recompute is not allowed in following cases: */
-                    /* 1. No ovnsb_idl_txn  */
-                    /* Even if there's no SB DB transaction available,
-                    * try to run the engine so that we can handle any
-                    * incremental changes that don't require a recompute.
-                    * If a recompute is required, the engine will cancel,
-                    * triggerring a full run in the next iteration.
-                    */
-                    /* 2. ofctrl_has_backlog */
-                    /* When there are in-flight messages pending to
-                     * ovs-vswitchd, we should hold on recomputing so
-                     * that the previous flow installations won't be
-                     * delayed.  However, we still want to try if
-                     * recompute is not needed and we can quickly
-                     * incrementally process the new changes, to avoid
-                     * unnecessarily forced recomputes later on.  This
-                     * is because the OVSDB change tracker cannot
-                     * preserve tracked changes across iterations.  If
-                     * change tracking is improved, we can simply skip
-                     * this round of engine_run and continue processing
-                     * acculated changes incrementally later when
-                     * ofctrl_has_backlog() returns false. */
-
-                    bool recompute_allowed = (ovnsb_idl_txn &&
-                                              !ofctrl_has_backlog());
-                    engine_run(engine, &eng_ctx, recompute_allowed);
-                    tracked_acl_ids = engine_get_data(&en_acl_id);
-
-                    stopwatch_stop(CONTROLLER_LOOP_STOPWATCH_NAME,
-                                   time_msec());
-
-                    ct_zones_data = engine_get_data(&en_ct_zones);
-                    bfd_chassis_data = engine_get_data(&en_bfd_chassis);
-                    if (ovs_idl_txn) {
-                        if (ct_zones_data) {
-                            stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
-                                            time_msec());
-                            ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
-                                            &ct_zones_data->ctx);
-                            stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
-                                           time_msec());
-                        }
-                        if (bfd_chassis_data) {
-                            stopwatch_start(
-                                BFD_RUN_STOPWATCH_NAME, time_msec());
-                            bfd_run(
-                                ovsrec_interface_table_get(ovs_idl_loop.idl),
-                                br_int, &bfd_chassis_data->bfd_chassis,
-                                chassis, sbrec_sb_global_table_get(
-                                    ovnsb_idl_loop.idl),
-                                ovs_table
-                            );
-                            stopwatch_stop(
-                                BFD_RUN_STOPWATCH_NAME, time_msec());
-                        }
-                    }
-
-                    bool patch_ports_synced = true;
-
-                    runtime_data = engine_get_data(&en_runtime_data);
-                    if (runtime_data) {
-                        stopwatch_start(PATCH_RUN_STOPWATCH_NAME, time_msec());
-                        patch_ports_synced = patch_run(
-                            ovs_idl_txn, sbrec_port_binding_by_type,
-                            ovsrec_bridge_table_get(ovs_idl_loop.idl),
-                            ovsrec_open_vswitch_table_get(ovs_idl_loop.idl),
-                            ovsrec_port_by_name, br_int, chassis,
-                            &runtime_data->local_datapaths);
-                        stopwatch_stop(PATCH_RUN_STOPWATCH_NAME, time_msec());
-
-                        if (vif_plug_provider_has_providers() && ovs_idl_txn) {
-                            struct vif_plug_ctx_in vif_plug_ctx_in = {
-                                .ovs_idl_txn = ovs_idl_txn,
-                                .sbrec_port_binding_by_name =
-                                    sbrec_port_binding_by_name,
-                                .sbrec_port_binding_by_requested_chassis =
-                                    sbrec_port_binding_by_requested_chassis,
-                                .ovsrec_port_by_interfaces =
-                                    ovsrec_port_by_interfaces,
-                                .ovsrec_interface_by_name =
-                                    ovsrec_interface_by_name,
-                                .ovs_table = ovs_table,
-                                .br_int = br_int,
-                                .iface_table =
-                                    ovsrec_interface_table_get(
-                                                    ovs_idl_loop.idl),
-                                .chassis_rec = chassis,
-                                .local_bindings =
-                                        &runtime_data->lbinding_data.bindings,
-                            };
-                            struct vif_plug_ctx_out vif_plug_ctx_out = {
-                                .deleted_iface_ids =
-                                    &vif_plug_deleted_iface_ids,
-                                .changed_iface_ids =
-                                    &vif_plug_changed_iface_ids,
-                            };
-                            stopwatch_start(VIF_PLUG_RUN_STOPWATCH_NAME,
-                                            time_msec());
-                            vif_plug_run(&vif_plug_ctx_in,
-                                         &vif_plug_ctx_out);
-                            stopwatch_stop(VIF_PLUG_RUN_STOPWATCH_NAME,
-                                           time_msec());
-                        }
-                        stopwatch_start(PINCTRL_RUN_STOPWATCH_NAME,
-                                        time_msec());
-                        pinctrl_update(ovnsb_idl_loop.idl);
-                        pinctrl_run(ovnsb_idl_txn,
-                                    sbrec_datapath_binding_by_key,
-                                    sbrec_port_binding_by_key,
-                                    sbrec_port_binding_by_name,
-                                    sbrec_mac_binding_by_lport_ip,
-                                    sbrec_igmp_group,
-                                    sbrec_ip_multicast,
-                                    sbrec_fdb_by_dp_key_mac,
-                                    sbrec_controller_event_table_get(
-                                        ovnsb_idl_loop.idl),
-                                    sbrec_service_monitor_table_get(
-                                        ovnsb_idl_loop.idl),
-                                    sbrec_mac_binding_table_get(
-                                        ovnsb_idl_loop.idl),
-                                    sbrec_bfd_table_get(ovnsb_idl_loop.idl),
-                                    sbrec_ecmp_nexthop_table_get(
-                                        ovnsb_idl_loop.idl),
-                                    chassis,
-                                    &runtime_data->local_datapaths,
-                                    &runtime_data->local_active_ports_ipv6_pd,
-                                    &runtime_data->local_active_ports_ras,
-                                    ovsrec_open_vswitch_table_get(
-                                            ovs_idl_loop.idl),
-                                    ovnsb_idl_loop.cur_cfg);
-                        stopwatch_stop(PINCTRL_RUN_STOPWATCH_NAME,
-                                       time_msec());
-                        mirror_run(ovs_idl_txn,
-                                   ovsrec_mirror_table_get(ovs_idl_loop.idl),
-                                   sbrec_mirror_table_get(ovnsb_idl_loop.idl),
-                                   br_int,
-                                   &runtime_data->lbinding_data.bindings);
-                        /* Updating monitor conditions if runtime data or
-                         * logical datapath goups changed. */
-                        if (engine_node_changed(&en_runtime_data)
-                            || engine_node_changed(&en_sb_logical_dp_group)) {
-                            bool had_all_data = ovnsb_cond_seqno ==
-                                                ovnsb_expected_cond_seqno;
-                            ovnsb_expected_cond_seqno =
-                                update_sb_monitors(
-                                    ovnsb_idl_loop.idl, chassis,
-                                    &runtime_data->local_lports,
-                                    &runtime_data->lbinding_data.bindings,
-                                    &runtime_data->local_datapaths,
-                                    sb_monitor_all);
-                            /* The Advertised_Route condition now covers the
-                             * local datapaths (or everything, in
-                             * monitor-all mode).  If there are no local
-                             * datapaths yet, there is nothing to cover and
-                             * the empty condition is sufficient. */
-                            ctrl_engine_ctx.sb_ar_condition_scoped =
-                                sb_monitor_all ||
-                                !hmap_is_empty(
-                                    &runtime_data->local_datapaths);
-                            bool condition_changed = ovnsb_cond_seqno !=
-                                                     ovnsb_expected_cond_seqno;
-                            if (had_all_data && condition_changed) {
-                                /* We limit the amount of condition updates
-                                 * that we treat as daemon_started_recently.
-                                 * This allows us to proceed even if there is
-                                 * a continuous reason for monitor updates. */
-                                daemon_started_recently_countdown();
-                            }
-                        }
-                        /* If there is no new expected seqno we have finished
-                         * loading all needed data from southbound. We then
-                         * need to run one more time since we might behave
-                         * differently. */
-                        if (daemon_started_recently()) {
-                            bool condition_changed = ovnsb_cond_seqno !=
-                                                     ovnsb_expected_cond_seqno;
-                            if (!condition_changed) {
-                                daemon_started_recently_ignore();
-                                poll_immediate_wake();
-                            }
-                        }
-                        if (ovs_idl_txn) {
-                            update_qos(sbrec_port_binding_by_name, ovs_idl_txn,
-                                       ovsrec_port_by_qos,
-                                       ovsrec_qos_table_get(ovs_idl_loop.idl),
-                                       &runtime_data->qos_map,
-                                       ovs_table, bridge_table);
-                        }
-                    }
-
-                    mac_cache_data = engine_get_data(&en_mac_cache);
-                    if (mac_cache_data) {
-                        statctrl_run(ovnsb_idl_txn, sbrec_port_binding_by_name,
-                                     chassis, mac_cache_data);
-                    }
-
-                    /* Wait for patch ports to be installed and synced before
-                     * incrementing nb_cfg so that --wait=hv properly waits
-                     * for patch ports. */
-                    if (patch_ports_synced) {
-                        /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
-                         * and pair them through the barrier ack so the
-                         * eventual completion can be attributed to the
-                         * timestamp that corresponded to this exact nb_cfg
-                         * generation -- not whatever SB_Global value has
-                         * moved on to by the time the barrier acks. */
-                        struct nb_cfg_snap snap = get_nb_cfg(
-                            sbrec_sb_global_table_get(ovnsb_idl_loop.idl),
-                            ovnsb_cond_seqno, ovnsb_expected_cond_seqno);
-                        ofctrl_stamped_seqno_update_create(
-                            ofctrl_seq_type_nb_cfg, snap.nb_cfg, snap.ts);
-                    }
-
-                    struct local_binding_data *binding_data =
-                        runtime_data ? &runtime_data->lbinding_data : NULL;
-                    stopwatch_start(IF_STATUS_MGR_UPDATE_STOPWATCH_NAME,
-                                    time_msec());
-                    if_status_mgr_update(if_mgr, binding_data, chassis,
-                                         ovsrec_interface_table_get(
-                                                    ovs_idl_loop.idl),
-                                         sbrec_port_binding_table_get(
-                                                    ovnsb_idl_loop.idl),
-                                         runtime_data ?
-                                         &runtime_data->local_datapaths
-                                         : NULL,
-                                         &dp_updated_data->
-                                            waiting_sb_cond_update,
-                                         !ovs_idl_txn,
-                                         !ovnsb_idl_txn);
-                    stopwatch_stop(IF_STATUS_MGR_UPDATE_STOPWATCH_NAME,
-                                   time_msec());
-
-                    lflow_output_data = engine_get_data(&en_lflow_output);
-                    pflow_output_data = engine_get_data(&en_pflow_output);
-                    lb_data = engine_get_data(&en_lb_data);
-                    if (lflow_output_data && pflow_output_data &&
-                        ct_zones_data && lb_data) {
-                        stopwatch_start(OFCTRL_PUT_STOPWATCH_NAME,
-                                        time_msec());
-                        ofctrl_put(&lflow_output_data->flow_table,
-                                   &pflow_output_data->flow_table,
-                                   &ct_zones_data->ctx.pending,
-                                   &ct_zones_data->ctx.current,
-                                   &lb_data->removed_tuples,
-                                   runtime_data ?
-                                        &runtime_data->local_datapaths : NULL,
-                                   sbrec_meter_by_name,
-                                   sbrec_ecmp_nexthop_table_get(
-                                        ovnsb_idl_loop.idl),
-                                   ofctrl_seqno_get_req_cfg(),
-                                   engine_node_changed(&en_lflow_output),
-                                   engine_node_changed(&en_pflow_output),
-                                   tracked_acl_ids,
-                                   !daemon_started_recently());
-                        stopwatch_stop(OFCTRL_PUT_STOPWATCH_NAME, time_msec());
-                    }
-                    stopwatch_start(OFCTRL_SEQNO_RUN_STOPWATCH_NAME,
-                                    time_msec());
-                    ofctrl_seqno_run(ofctrl_get_cur_cfg());
-                    pinctrl_seqno_run();
-                    stopwatch_stop(OFCTRL_SEQNO_RUN_STOPWATCH_NAME,
-                                   time_msec());
-                    stopwatch_start(IF_STATUS_MGR_RUN_STOPWATCH_NAME,
-                                    time_msec());
-                    if_status_mgr_run(if_mgr, binding_data, chassis,
-                                      ovsrec_interface_table_get(
-                                                  ovs_idl_loop.idl),
-                                      sbrec_port_binding_table_get(
-                                                 ovnsb_idl_loop.idl),
-                                      !ovnsb_idl_txn, !ovs_idl_txn);
-                    stopwatch_stop(IF_STATUS_MGR_RUN_STOPWATCH_NAME,
-                                   time_msec());
+            stopwatch_start(PINCTRL_RUN_STOPWATCH_NAME,
+                            time_msec());
+            pinctrl_update(ovnsb_idl_loop.idl);
+            pinctrl_run(ovnsb_idl_txn,
+                        sbrec_datapath_binding_by_key,
+                        sbrec_port_binding_by_key,
+                        sbrec_port_binding_by_name,
+                        sbrec_mac_binding_by_lport_ip,
+                        sbrec_igmp_group,
+                        sbrec_ip_multicast,
+                        sbrec_fdb_by_dp_key_mac,
+                        sbrec_controller_event_table_get(
+                            ovnsb_idl_loop.idl),
+                        sbrec_service_monitor_table_get(
+                            ovnsb_idl_loop.idl),
+                        sbrec_mac_binding_table_get(
+                            ovnsb_idl_loop.idl),
+                        sbrec_bfd_table_get(ovnsb_idl_loop.idl),
+                        sbrec_ecmp_nexthop_table_get(
+                            ovnsb_idl_loop.idl),
+                        chassis,
+                        &runtime_data->local_datapaths,
+                        &runtime_data->local_active_ports_ipv6_pd,
+                        &runtime_data->local_active_ports_ras,
+                        ovsrec_open_vswitch_table_get(
+                                ovs_idl_loop.idl),
+                        ovnsb_idl_loop.cur_cfg);
+            stopwatch_stop(PINCTRL_RUN_STOPWATCH_NAME,
+                           time_msec());
+            mirror_run(ovs_idl_txn,
+                       ovsrec_mirror_table_get(ovs_idl_loop.idl),
+                       sbrec_mirror_table_get(ovnsb_idl_loop.idl),
+                       br_int,
+                       &runtime_data->lbinding_data.bindings);
+            /* Updating monitor conditions if runtime data or
+             * logical datapath goups changed. */
+            if (engine_node_changed(&en_runtime_data)
+                || engine_node_changed(&en_sb_logical_dp_group)) {
+                bool had_all_data = ovnsb_cond_seqno ==
+                                    ovnsb_expected_cond_seqno;
+                ovnsb_expected_cond_seqno =
+                    update_sb_monitors(
+                        ovnsb_idl_loop.idl, chassis,
+                        &runtime_data->local_lports,
+                        &runtime_data->lbinding_data.bindings,
+                        &runtime_data->local_datapaths,
+                        sb_monitor_all);
+                /* The Advertised_Route condition now covers the
+                 * local datapaths (or everything, in
+                 * monitor-all mode).  If there are no local
+                 * datapaths yet, there is nothing to cover and
+                 * the empty condition is sufficient. */
+                ctrl_engine_ctx.sb_ar_condition_scoped =
+                    sb_monitor_all ||
+                    !hmap_is_empty(
+                        &runtime_data->local_datapaths);
+                bool condition_changed = ovnsb_cond_seqno !=
+                                         ovnsb_expected_cond_seqno;
+                if (had_all_data && condition_changed) {
+                    /* We limit the amount of condition updates
+                     * that we treat as daemon_started_recently.
+                     * This allows us to proceed even if there is
+                     * a continuous reason for monitor updates. */
+                    daemon_started_recently_countdown();
                 }
             }
-
-            if (!engine_has_run(engine)) {
-                if (engine_need_run(engine, &eng_ctx)) {
-                    VLOG_DBG("engine did not run, force recompute next time: "
-                             "br_int %p, chassis %p", br_int, chassis);
-                    engine_set_force_recompute_immediate(engine);
-                } else {
-                    VLOG_DBG("engine did not run, and it was not needed"
-                             " either: br_int %p, chassis %p",
-                             br_int, chassis);
+            /* If there is no new expected seqno we have finished
+             * loading all needed data from southbound. We then
+             * need to run one more time since we might behave
+             * differently. */
+            if (daemon_started_recently()) {
+                bool condition_changed = ovnsb_cond_seqno !=
+                                         ovnsb_expected_cond_seqno;
+                if (!condition_changed) {
+                    daemon_started_recently_ignore();
+                    poll_immediate_wake();
                 }
-            } else if (engine_canceled(engine)) {
-                VLOG_DBG("engine was canceled, force recompute next time: "
+            }
+            if (ovs_idl_txn) {
+                update_qos(sbrec_port_binding_by_name, ovs_idl_txn,
+                           ovsrec_port_by_qos,
+                           ovsrec_qos_table_get(ovs_idl_loop.idl),
+                           &runtime_data->qos_map,
+                           ovs_table, bridge_table);
+            }
+        }
+
+        mac_cache_data = engine_get_data(&en_mac_cache);
+        if (mac_cache_data) {
+            statctrl_run(ovnsb_idl_txn, sbrec_port_binding_by_name,
+                         chassis, mac_cache_data);
+        }
+
+        /* Wait for patch ports to be installed and synced before
+         * incrementing nb_cfg so that --wait=hv properly waits
+         * for patch ports. */
+        if (patch_ports_synced) {
+            /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
+             * and pair them through the barrier ack so the
+             * eventual completion can be attributed to the
+             * timestamp that corresponded to this exact nb_cfg
+             * generation -- not whatever SB_Global value has
+             * moved on to by the time the barrier acks. */
+            struct nb_cfg_snap snap = get_nb_cfg(
+                sbrec_sb_global_table_get(ovnsb_idl_loop.idl),
+                ovnsb_cond_seqno, ovnsb_expected_cond_seqno);
+            ofctrl_stamped_seqno_update_create(
+                ofctrl_seq_type_nb_cfg, snap.nb_cfg, snap.ts);
+        }
+
+        struct local_binding_data *binding_data =
+            runtime_data ? &runtime_data->lbinding_data : NULL;
+        stopwatch_start(IF_STATUS_MGR_UPDATE_STOPWATCH_NAME,
+                        time_msec());
+        if_status_mgr_update(if_mgr, binding_data, chassis,
+                             ovsrec_interface_table_get(
+                                        ovs_idl_loop.idl),
+                             sbrec_port_binding_table_get(
+                                        ovnsb_idl_loop.idl),
+                             runtime_data ?
+                             &runtime_data->local_datapaths
+                             : NULL,
+                             &dp_updated_data->
+                                waiting_sb_cond_update,
+                             !ovs_idl_txn,
+                             !ovnsb_idl_txn);
+        stopwatch_stop(IF_STATUS_MGR_UPDATE_STOPWATCH_NAME,
+                       time_msec());
+
+        lflow_output_data = engine_get_data(&en_lflow_output);
+        pflow_output_data = engine_get_data(&en_pflow_output);
+        lb_data = engine_get_data(&en_lb_data);
+        if (lflow_output_data && pflow_output_data &&
+            ct_zones_data && lb_data) {
+            stopwatch_start(OFCTRL_PUT_STOPWATCH_NAME,
+                            time_msec());
+            ofctrl_put(&lflow_output_data->flow_table,
+                       &pflow_output_data->flow_table,
+                       &ct_zones_data->ctx.pending,
+                       &ct_zones_data->ctx.current,
+                       &lb_data->removed_tuples,
+                       runtime_data ?
+                            &runtime_data->local_datapaths : NULL,
+                       sbrec_meter_by_name,
+                       sbrec_ecmp_nexthop_table_get(
+                            ovnsb_idl_loop.idl),
+                       ofctrl_seqno_get_req_cfg(),
+                       engine_node_changed(&en_lflow_output),
+                       engine_node_changed(&en_pflow_output),
+                       tracked_acl_ids,
+                       !daemon_started_recently());
+            stopwatch_stop(OFCTRL_PUT_STOPWATCH_NAME, time_msec());
+        }
+        stopwatch_start(OFCTRL_SEQNO_RUN_STOPWATCH_NAME,
+                        time_msec());
+        ofctrl_seqno_run(ofctrl_get_cur_cfg());
+        pinctrl_seqno_run();
+        stopwatch_stop(OFCTRL_SEQNO_RUN_STOPWATCH_NAME,
+                       time_msec());
+        stopwatch_start(IF_STATUS_MGR_RUN_STOPWATCH_NAME,
+                        time_msec());
+        if_status_mgr_run(if_mgr, binding_data, chassis,
+                          ovsrec_interface_table_get(
+                                      ovs_idl_loop.idl),
+                          sbrec_port_binding_table_get(
+                                     ovnsb_idl_loop.idl),
+                          !ovnsb_idl_txn, !ovs_idl_txn);
+        stopwatch_stop(IF_STATUS_MGR_RUN_STOPWATCH_NAME,
+                       time_msec());
+
+engine_status:
+        if (!engine_has_run(engine)) {
+            if (engine_need_run(engine, &eng_ctx)) {
+                VLOG_DBG("engine did not run, force recompute next time: "
                          "br_int %p, chassis %p", br_int, chassis);
                 engine_set_force_recompute_immediate(engine);
             } else {
-                engine_clear_force_recompute(engine);
+                VLOG_DBG("engine did not run, and it was not needed"
+                         " either: br_int %p, chassis %p",
+                         br_int, chassis);
             }
-
-            struct ed_type_northd_options *n_opts =
-                engine_get_data(&en_northd_options);
-            store_nb_cfg(ovnsb_idl_txn, ovs_idl_txn, chassis_private,
-                         br_int, delay_nb_cfg_report,
-                         n_opts ? n_opts->enable_ch_nb_cfg_update : true);
-
-            if (pending_pkt.conn) {
-                struct ed_type_addr_sets *as_data =
-                    engine_get_data(&en_addr_sets);
-                struct ed_type_port_groups *pg_data =
-                    engine_get_data(&en_port_groups);
-                struct ed_type_template_vars *tv_data =
-                    engine_get_data(&en_template_vars);
-                if (br_int && chassis && as_data && pg_data && tv_data) {
-                    char *error = ofctrl_inject_pkt(br_int, pending_pkt.flow_s,
-                        &as_data->addr_sets, &pg_data->port_groups_cs_local,
-                        &tv_data->local_templates);
-                    if (error) {
-                        unixctl_command_reply_error(pending_pkt.conn, error);
-                        free(error);
-                    } else {
-                        unixctl_command_reply(pending_pkt.conn, NULL);
-                    }
-                } else {
-                    VLOG_DBG("Pending_pkt conn but br_int %p or chassis "
-                             "%p not ready.", br_int, chassis);
-                    unixctl_command_reply_error(pending_pkt.conn,
-                        "ovn-controller not ready.");
-                }
-                pending_pkt.conn = NULL;
-                free(pending_pkt.flow_s);
-            }
-
-            sset_destroy(&transport_zones);
-
-            if (br_int) {
-                ofctrl_wait();
-                pinctrl_wait(ovnsb_idl_txn);
-                statctrl_wait(ovnsb_idl_txn);
-            }
-
-            binding_wait();
-            host_if_monitor_wait();
-            ovn_netlink_notifiers_wait();
+        } else if (engine_canceled(engine)) {
+            VLOG_DBG("engine was canceled, force recompute next time: "
+                     "br_int %p, chassis %p", br_int, chassis);
+            engine_set_force_recompute_immediate(engine);
+        } else {
+            engine_clear_force_recompute(engine);
         }
 
+        struct ed_type_northd_options *n_opts =
+            engine_get_data(&en_northd_options);
+        store_nb_cfg(ovnsb_idl_txn, ovs_idl_txn, chassis_private,
+                     br_int, delay_nb_cfg_report,
+                     n_opts ? n_opts->enable_ch_nb_cfg_update : true);
+
+        if (pending_pkt.conn) {
+            struct ed_type_addr_sets *as_data =
+                engine_get_data(&en_addr_sets);
+            struct ed_type_port_groups *pg_data =
+                engine_get_data(&en_port_groups);
+            struct ed_type_template_vars *tv_data =
+                engine_get_data(&en_template_vars);
+            if (br_int && chassis && as_data && pg_data && tv_data) {
+                char *error = ofctrl_inject_pkt(br_int, pending_pkt.flow_s,
+                    &as_data->addr_sets, &pg_data->port_groups_cs_local,
+                    &tv_data->local_templates);
+                if (error) {
+                    unixctl_command_reply_error(pending_pkt.conn, error);
+                    free(error);
+                } else {
+                    unixctl_command_reply(pending_pkt.conn, NULL);
+                }
+            } else {
+                VLOG_DBG("Pending_pkt conn but br_int %p or chassis "
+                         "%p not ready.", br_int, chassis);
+                unixctl_command_reply_error(pending_pkt.conn,
+                    "ovn-controller not ready.");
+            }
+            pending_pkt.conn = NULL;
+            free(pending_pkt.flow_s);
+        }
+
+        sset_destroy(&transport_zones);
+
+        if (br_int) {
+            ofctrl_wait();
+            pinctrl_wait(ovnsb_idl_txn);
+            statctrl_wait(ovnsb_idl_txn);
+        }
+
+        binding_wait();
+        host_if_monitor_wait();
+        ovn_netlink_notifiers_wait();
+
+unixctl_run:
         unixctl_server_run(unixctl);
 
         unixctl_server_wait(unixctl);
