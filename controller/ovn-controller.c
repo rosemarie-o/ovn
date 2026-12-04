@@ -9120,15 +9120,11 @@ main(int argc, char *argv[])
                                                              chassis->name);
                         sset_destroy(&tmp);
                     }
-                    bool encaps_synced = encaps_run(ovs_idl_txn, ovnsb_idl_txn, br_int,
+                    bool encaps_synced = encaps_run(ovs_idl_txn, ovnsb_idl_txn,
+                               br_int,
                                sbrec_chassis_table_get(ovnsb_idl_loop.idl),
-                               chassis,
-                               sbg,
-                               ovs_table,
-                               &transport_zones,
-                               bridge_table,
-                               is_ha_chassis_member);
-
+                               chassis, sbg, ovs_table, &transport_zones,
+                               bridge_table, is_ha_chassis_member);
                     increment_next_cfg |= !encaps_synced;
 
                     ovn_netlink_notifiers_run();
@@ -9187,8 +9183,9 @@ main(int argc, char *argv[])
                         if (ct_zones_data) {
                             stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                             time_msec());
-                            bool ct_zones_synced = ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
-                                            &ct_zones_data->ctx);
+                            bool ct_zones_synced = ct_zones_commit(br_int,
+                                                       br_int_dp, ovs_idl_txn,
+                                                       &ct_zones_data->ctx);
                             stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                            time_msec());
                             increment_next_cfg |= !ct_zones_synced;
@@ -9200,9 +9197,8 @@ main(int argc, char *argv[])
                                 ovsrec_interface_table_get(ovs_idl_loop.idl),
                                 br_int, &bfd_chassis_data->bfd_chassis,
                                 chassis, sbrec_sb_global_table_get(
-                                    ovnsb_idl_loop.idl),
-                                ovs_table
-                            );
+                                             ovnsb_idl_loop.idl),
+                                ovs_table);
                             stopwatch_stop(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
                             increment_next_cfg |= !bfd_synced;
@@ -9333,11 +9329,12 @@ main(int argc, char *argv[])
                             }
                         }
                         if (ovs_idl_txn) {
-                            bool update_qos_synced = update_qos(sbrec_port_binding_by_name, ovs_idl_txn,
-                                       ovsrec_port_by_qos,
-                                       ovsrec_qos_table_get(ovs_idl_loop.idl),
-                                       &runtime_data->qos_map,
-                                       ovs_table, bridge_table);
+                            bool update_qos_synced = update_qos(
+                                     sbrec_port_binding_by_name,
+                                     ovs_idl_txn, ovsrec_port_by_qos,
+                                     ovsrec_qos_table_get(ovs_idl_loop.idl),
+                                     &runtime_data->qos_map,
+                                     ovs_table, bridge_table);
                             increment_next_cfg |= !update_qos_synced;
                         }
                     }
@@ -9349,9 +9346,13 @@ main(int argc, char *argv[])
                     }
 
                     if (increment_next_cfg && cfg && ovs_idl_txn) {
-                        /* Also increment next_cfg. */
+                        /* The verify and write of a read-verify-write.
+                         * This means if next_cfg has been incremented during
+                         * this iteration the ovs txn will fail, but it will
+                         * catch up on the next iteration. */
                         ovsrec_open_vswitch_verify_next_cfg(cfg);
-                        ovsrec_open_vswitch_set_next_cfg(cfg, cfg->next_cfg + 1);
+                        ovsrec_open_vswitch_set_next_cfg(cfg,
+                                                         cfg->next_cfg + 1);
                     }
 
                     /* Wait for config to be applied to OVS before incrementing
