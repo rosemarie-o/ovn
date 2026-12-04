@@ -8510,6 +8510,14 @@ ovsdb_idl_loop_next_cfg_inc(struct ovsdb_idl_loop *idl_loop)
     }
 }
 
+static bool
+is_ovn_managed_port(const struct ovsrec_port *port)
+{
+    return smap_get(&port->external_ids, OVN_TUNNEL_ID)
+           || smap_get(&port->external_ids, "ovn-localnet-port")
+           || smap_get(&port->external_ids, "ovn-l2gateway-port");
+}
+
 /* Returns true if ovs-vswitchd has assigned an ofport number to every
  * interface in 'port'. */
 static bool
@@ -8518,12 +8526,19 @@ all_ofports_assigned(const struct ovsrec_bridge *br)
     for (size_t i = 0; i < br->n_ports; i++) {
         const struct ovsrec_port *port = br->ports[i];
 
+        if (!is_ovn_managed_port(port)) {
+            continue;
+        }
+
         for (size_t j = 0; j < port->n_interfaces; j++) {
             const struct ovsrec_interface *iface = port->interfaces[j];
             /* An ofport of 0 means that it has not been assigned yet and
              * -1 means that ovs-vswitchd failed to add the interface. */
             if (!iface->n_ofport || *iface->ofport == 0) {
                 return false;
+            } else if (*iface->ofport == -1) {
+                VLOG_DBG("ofport assignment failed for interface '%s' on '%s'",
+                         iface->name, br->name);
             }
         }
     }
