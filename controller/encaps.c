@@ -522,13 +522,15 @@ is_evpn_tunnel_port(const struct ovsrec_port *port, const char *dst_port)
     return true;
 }
 
-static void
+/* Returns true if a change has been staged in the txn. Returns false if
+ * the current ovsdb state is accurate; i.e. no changes staged. */
+static bool
 create_evpn_tunnels(struct tunnel_ctx *tc)
 {
     const char *evpn_vxlan_ports =
         smap_get(&tc->this_chassis->other_config, "ovn-evpn-vxlan-ports");
     if (!evpn_vxlan_ports) {
-        return;
+        return false;
     }
 
     /* Create smap of common tunnel options. */
@@ -541,6 +543,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
     sset_from_delimited_string(&vxlan_ports, evpn_vxlan_ports, ",");
     const char *idx = get_chassis_idx(tc->ovs_table);
 
+    bool updated = false;
     const char *vxlan_port;
     SSET_FOR_EACH (vxlan_port, &vxlan_ports) {
         unsigned short us;
@@ -562,7 +565,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
             ovsrec_port_set_external_ids(port, &id);
 
             ovsrec_bridge_update_ports_addvalue(tc->br_int, port);
-            tc->updated = true;
+            updated = true;
         }
 
         if (!is_evpn_tunnel_port(port, vxlan_port)) {
@@ -578,7 +581,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
             ovsrec_port_set_external_ids(port, &id);
 
             ovsrec_port_set_interfaces(port, &iface, 1);
-            tc->updated = true;
+            updated = true;
         }
 
         free(name);
@@ -586,6 +589,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
 
     smap_destroy(&options);
     sset_destroy(&vxlan_ports);
+    return updated;
 }
 
 
@@ -609,7 +613,9 @@ flow_based_tunnel_name(const char *tunnel_type, const char *chassis_idx)
     return xasprintf("ovn%s-%s", chassis_idx, tunnel_type);
 }
 
-static void
+/* Returns true if a change has been staged in the txn. Returns false if
+ * the current ovsdb state is accurate; i.e. no changes staged. */
+static bool
 flow_based_tunnel_ensure(struct tunnel_ctx *tc, const char *tunnel_type,
                          const char *port_name,
                          const struct sbrec_sb_global *sbg,
@@ -626,7 +632,7 @@ flow_based_tunnel_ensure(struct tunnel_ctx *tc, const char *tunnel_type,
     }
 
     if (existing_port) {
-        return;
+        return false;
     }
 
     /* Create flow-based tunnel port. */
@@ -686,11 +692,11 @@ flow_based_tunnel_ensure(struct tunnel_ctx *tc, const char *tunnel_type,
 
     /* Add to bridge. */
     ovsrec_bridge_update_ports_addvalue(tc->br_int, port);
-    tc->updated = true;
 
     VLOG_INFO("Created flow-based %s tunnel port: %s", tunnel_type, port_name);
 
     smap_destroy(&options);
+    return true;
 }
 
 static void
