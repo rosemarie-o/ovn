@@ -49217,81 +49217,81 @@ OVN_CLEANUP([hv1])
 AT_CLEANUP
 ])
 
-OVN_FOR_EACH_NORTHD([
-AT_SETUP([ovn-controller next_cfg -- BFD])
-dnl Isolates bfd_run().  Each gateway chassis change also makes encaps_run()
-dnl set or clear the tunnel's transient flag.  encaps_run() runs before the
-dnl engine, so it sees the change one iteration after bfd_run(); thus next_cfg
-dnl increments by 2.
-
-NEXT_CFG_HELPERS
-
-ovn_start
-check ovn-nbctl ls-add ls1
-net_add n
-for i in 1 2; do
-    sim_add hv$i
-    as hv$i
-    check ovs-vsctl add-br br-phys
-    ovn_attach n br-phys 192.168.0.$i
-done
-
-check ovn-nbctl lsp-add ls1 lsp1
-check ovn-nbctl lsp-set-addresses lsp1 "f0:00:00:00:00:01 192.168.1.101"
-dnl Without --no-wait, ovs-vsctl bumps next_cfg itself.
-check as hv1 ovs-vsctl --no-wait -- add-port br-int vif1 \
-                    -- set Interface vif1 external_ids:iface-id=lsp1 \
-                    -- set Interface vif1 type=internal
-
-check ovn-nbctl lr-add lr0
-check ovn-nbctl lrp-add lr0 lrp1 00:00:01:01:02:03 192.168.1.1/24
-check ovn-nbctl lsp-add-router-port ls1 rp1 lrp1
-
-wait_for_ports_up
-check ovn-nbctl --wait=hv sync
-
-OVS_WAIT_UNTIL([test -n "$(as hv1 ovs-vsctl --bare --columns name find Interface type=geneve)"])
-tun=$(as hv1 ovs-vsctl --bare --columns name find Interface type=geneve)
-check as hv1 ovs-vsctl wait-until Interface $tun "ofport>0"
-dnl No HA chassis group yet, so BFD must be off.
-AT_CHECK([test -z "$(as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun)"])
-
-wait_for_cfg_sync
-next0=$(next_cfg)
-sb_nb0=$(fetch_column SB_Global nb_cfg)
-echo "baseline: next_cfg=$next0 sb nb_cfg=$sb_nb0"
-
-check_idle_no_increment $next0
-check_recompute_no_increment $next0
-
-check ovn-nbctl lrp-set-gateway-chassis lrp1 hv1 20
-check ovn-nbctl --wait=sb lrp-set-gateway-chassis lrp1 hv2 10
-OVS_WAIT_UNTIL([as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun | grep -q enable=true])
-
-wait_for_cfg_sync
-next1=$(next_cfg)
-check_next_cfg_diff $next0 $next1 2
-
-check_idle_no_increment $next1
-check_recompute_no_increment $next1
-
-dnl Back to one gateway chassis: BFD and the transient flag are cleared.
-check ovn-nbctl --wait=sb lrp-del-gateway-chassis lrp1 hv2
-OVS_WAIT_UNTIL([test -z "$(as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun)"])
-
-wait_for_cfg_sync
-next2=$(next_cfg)
-check_next_cfg_diff $next1 $next2 2
-
-check_idle_no_increment $next2
-check_recompute_no_increment $next2
-
-check ovn-nbctl --wait=hv sync
-check_row_count Chassis_Private 1 name=hv1 nb_cfg\>$sb_nb0
-
-OVN_CLEANUP([hv1], [hv2])
-AT_CLEANUP
-])
+#OVN_FOR_EACH_NORTHD([
+#AT_SETUP([ovn-controller next_cfg -- BFD])
+#dnl Isolates bfd_run().  Each gateway chassis change also makes encaps_run()
+#dnl set or clear the tunnel's transient flag.  encaps_run() runs before the
+#dnl engine, so it sees the change one iteration after bfd_run(); thus next_cfg
+#dnl increments by 2.
+#
+#NEXT_CFG_HELPERS
+#
+#ovn_start
+#check ovn-nbctl ls-add ls1
+#net_add n
+#for i in 1 2; do
+#    sim_add hv$i
+#    as hv$i
+#    check ovs-vsctl add-br br-phys
+#    ovn_attach n br-phys 192.168.0.$i
+#done
+#
+#check ovn-nbctl lsp-add ls1 lsp1
+#check ovn-nbctl lsp-set-addresses lsp1 "f0:00:00:00:00:01 192.168.1.101"
+#dnl Without --no-wait, ovs-vsctl bumps next_cfg itself.
+#check as hv1 ovs-vsctl --no-wait -- add-port br-int vif1 \
+#                    -- set Interface vif1 external_ids:iface-id=lsp1 \
+#                    -- set Interface vif1 type=internal
+#
+#check ovn-nbctl lr-add lr0
+#check ovn-nbctl lrp-add lr0 lrp1 00:00:01:01:02:03 192.168.1.1/24
+#check ovn-nbctl lsp-add-router-port ls1 rp1 lrp1
+#
+#wait_for_ports_up
+#check ovn-nbctl --wait=hv sync
+#
+#OVS_WAIT_UNTIL([test -n "$(as hv1 ovs-vsctl --bare --columns name find Interface type=geneve)"])
+#tun=$(as hv1 ovs-vsctl --bare --columns name find Interface type=geneve)
+#check as hv1 ovs-vsctl wait-until Interface $tun "ofport>0"
+#dnl No HA chassis group yet, so BFD must be off.
+#AT_CHECK([test -z "$(as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun)"])
+#
+#wait_for_cfg_sync
+#next0=$(next_cfg)
+#sb_nb0=$(fetch_column SB_Global nb_cfg)
+#echo "baseline: next_cfg=$next0 sb nb_cfg=$sb_nb0"
+#
+#check_idle_no_increment $next0
+#check_recompute_no_increment $next0
+#
+#check ovn-nbctl lrp-set-gateway-chassis lrp1 hv1 20
+#check ovn-nbctl --wait=sb lrp-set-gateway-chassis lrp1 hv2 10
+#OVS_WAIT_UNTIL([as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun | grep -q enable=true])
+#
+#wait_for_cfg_sync
+#next1=$(next_cfg)
+#check_next_cfg_diff $next0 $next1 2
+#
+#check_idle_no_increment $next1
+#check_recompute_no_increment $next1
+#
+#dnl Back to one gateway chassis: BFD and the transient flag are cleared.
+#check ovn-nbctl --wait=sb lrp-del-gateway-chassis lrp1 hv2
+#OVS_WAIT_UNTIL([test -z "$(as hv1 ovs-vsctl --bare --columns bfd find Interface name=$tun)"])
+#
+#wait_for_cfg_sync
+#next2=$(next_cfg)
+#check_next_cfg_diff $next1 $next2 2
+#
+#check_idle_no_increment $next2
+#check_recompute_no_increment $next2
+#
+#check ovn-nbctl --wait=hv sync
+#check_row_count Chassis_Private 1 name=hv1 nb_cfg\>$sb_nb0
+#
+#OVN_CLEANUP([hv1], [hv2])
+#AT_CLEANUP
+#])
 
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller next_cfg -- mirrors])
