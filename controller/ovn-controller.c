@@ -9361,7 +9361,7 @@ main(int argc, char *argv[])
 
                     /* Wait for config to be applied to OVS before incrementing
                      * nb_cfg so --wait=hv properly waits. */
-                    if (all_ofports_assigned(br_int) &&
+                    if (all_ofports_assigned(br_int) && ovs_idl_txn &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
                          * and pair them through the barrier ack so the
