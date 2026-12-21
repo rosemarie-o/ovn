@@ -8515,6 +8515,7 @@ is_ovn_managed_port(const struct ovsrec_port *port)
 {
     /* OVN tunnels, patch ports, and mirrors. */
     return smap_get(&port->external_ids, OVN_TUNNEL_ID)
+           || smap_get(&port->external_ids, "ovn-evpn-tunnel")
            || smap_get(&port->external_ids, "ovn-localnet-port")
            || smap_get(&port->external_ids, "ovn-l2gateway-port")
            || smap_get_bool(&port->external_ids, "ovn-owned", false);
@@ -8539,8 +8540,9 @@ all_ofports_assigned(const struct ovsrec_bridge *br)
             if (!iface->n_ofport || *iface->ofport == 0) {
                 return false;
             } else if (*iface->ofport == -1) {
-                VLOG_WARN("ofport assignment failed for interface '%s' on"
-                              "'%s'", iface->name, br->name);
+                static struct vlog_rate_limit rl = VLOG_RATE_LIMIT_INIT(1, 5);
+                VLOG_WARN_RL(&rl, "ofport assignment failed for interface "
+                                  "'%s' on '%s'", iface->name, br->name);
                 return false;
             }
         }
@@ -9522,7 +9524,6 @@ main(int argc, char *argv[])
         }
 
         int ovs_txn_status = ovsdb_idl_loop_commit_and_wait(&ovs_idl_loop);
-
         if (!ovs_txn_status) {
             /* The transaction failed. */
             vif_plug_clear_deleted(

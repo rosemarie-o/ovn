@@ -294,10 +294,8 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
                                          br_ln, name2, br_int, name1,
                                          existing_ports, peers_by_bridge);
 
-        if (br_int_result == PATCH_PORT_INSERTED
-            || br_ln_result == PATCH_PORT_INSERTED) {
-            synced = false;
-        }
+        synced = synced && (br_int_result == PATCH_PORT_EXISTS) &&
+                 (br_ln_result == PATCH_PORT_EXISTS);
         free(name1);
         free(name2);
     }
