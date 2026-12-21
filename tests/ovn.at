@@ -41670,7 +41670,7 @@ nb_cfg="$(fetch_column nb:NB_Global nb_cfg)"
 check ovn-nbctl --wait=sb lsp-add-localnet-port ls1 ln1 phys
 
 OVS_WAIT_UNTIL([test $(as hv1 ovn-appctl -t ovn-controller inc-engine/show-stats runtime_data compute) -gt $runtime_data_runs])
-check_row_count Chassis_Private 1 name=hv1 nb_cfg="${((nb_cfg+1))}"
+check_row_count Chassis_Private 1 name=hv1 nb_cfg="${nb_cfg}"
 
 # Controller should now have sent transaction to create the patch port, but it
 # has not yet been received by ovsdb-server.
