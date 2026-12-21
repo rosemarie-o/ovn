@@ -32,18 +32,20 @@ struct ovsrec_port_table;
 struct sbrec_port_binding_table;
 struct sbrec_chassis;
 struct shash;
+struct ovs_sync_status;
 
 void add_ovs_bridge_mappings(const struct ovsrec_open_vswitch_table *ovs_table,
                              const struct ovsrec_bridge_table *bridge_table,
                              struct shash *bridge_mappings);
-bool patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
-               struct ovsdb_idl_index *sbrec_port_binding_by_type,
-               const struct ovsrec_bridge_table *,
-               const struct ovsrec_open_vswitch_table *,
-               struct ovsdb_idl_index *ovsrec_port_by_name,
-               const struct ovsrec_bridge *br_int,
-               const struct sbrec_chassis *,
-               const struct hmap *local_datapaths);
+struct ovs_sync_status patch_run(
+    struct ovsdb_idl_txn *ovs_idl_txn,
+    struct ovsdb_idl_index *sbrec_port_binding_by_type,
+    const struct ovsrec_bridge_table *,
+    const struct ovsrec_open_vswitch_table *,
+    struct ovsdb_idl_index *ovsrec_port_by_name,
+    const struct ovsrec_bridge *br_int,
+    const struct sbrec_chassis *,
+    const struct hmap *local_datapaths);
 void patch_init(void);
 void patch_destroy(void);
 

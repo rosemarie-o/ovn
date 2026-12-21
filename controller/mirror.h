@@ -23,13 +23,14 @@ struct ovsrec_mirror_table;
 struct sbrec_mirror_table;
 struct ovsrec_bridge;
 struct shash;
+struct ovs_sync_status;
 
 void mirror_register_ovs_idl(struct ovsdb_idl *);
 void mirror_init(void);
 void mirror_destroy(void);
-bool mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
-                const struct ovsrec_mirror_table *,
-                const struct sbrec_mirror_table *,
-                const struct ovsrec_bridge *,
-                struct shash *local_bindings);
+struct ovs_sync_status mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
+                                  const struct ovsrec_mirror_table *,
+                                  const struct sbrec_mirror_table *,
+                                  const struct ovsrec_bridge *,
+                                  struct shash *local_bindings);
 #endif

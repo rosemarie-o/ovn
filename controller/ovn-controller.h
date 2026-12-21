@@ -17,6 +17,7 @@
 #ifndef OVN_CONTROLLER_H
 #define OVN_CONTROLLER_H 1
 
+#include <stdbool.h>
 #include <stdint.h>
 
 struct ovsrec_bridge_table;

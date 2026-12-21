@@ -31,6 +31,8 @@
 #define MAX_CT_ZONES 65535
 #define BITMAP_SIZE BITMAP_N_LONGS(MAX_CT_ZONES)
 
+struct ovs_sync_status;
+
 /* Context of CT zone assignment. */
 struct ct_zone_ctx {
     unsigned long bitmap[BITMAP_SIZE]; /* Bitmap indication of allocated
@@ -74,10 +76,10 @@ void ct_zones_update(const struct simap *local_lports,
                      const struct ovsrec_open_vswitch_table *ovs_table,
                      const struct hmap *local_datapaths,
                      struct ct_zone_ctx *ctx);
-bool ct_zones_commit(const struct ovsrec_bridge *br_int,
-                     const struct ovsrec_datapath *ovs_dp,
-                     struct ovsdb_idl_txn *ovs_idl_txn,
-                     struct ct_zone_ctx *ctx);
+struct ovs_sync_status ct_zones_commit(const struct ovsrec_bridge *br_int,
+                                       const struct ovsrec_datapath *ovs_dp,
+                                       struct ovsdb_idl_txn *ovs_idl_txn,
+                                       struct ct_zone_ctx *ctx);
 void ct_zones_pending_clear_commited(struct shash *pending);
 bool ct_zone_handle_dp_update(struct ct_zone_ctx *ctx,
                               const struct local_datapath *local_dp,

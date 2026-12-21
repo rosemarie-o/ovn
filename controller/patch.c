@@ -216,11 +216,9 @@ add_ovs_bridge_mappings(const struct ovsrec_open_vswitch_table *ovs_table,
 }
 
 /* Adds the patch ports needed by the port bindings of type 'pb_type' that are
- * local to this chassis.
- *
- * Returns true if nothing was written to the OVS database, false if a change
- * was staged and therefore ovs-vswitchd still has to apply it. */
-static bool
+ * local to this chassis.  The ports are only created if 'ovs_idl_txn' is
+ * non-NULL. */
+static struct ovs_sync_status
 add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
                             struct ovsdb_idl_index *sbrec_port_binding_by_type,
                             const struct ovsrec_bridge *br_int,
@@ -234,7 +232,7 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
 {
     struct sbrec_port_binding *target =
         sbrec_port_binding_index_init_row(sbrec_port_binding_by_type);
-    bool synced = true;
+    struct ovs_sync_status status = { .staged = false, .pending = false };
 
     sbrec_port_binding_index_set_type(target, pb_type);
 
@@ -294,22 +292,25 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
                                          br_ln, name2, br_int, name1,
                                          existing_ports, peers_by_bridge);
 
-        synced = synced && (br_int_result == PATCH_PORT_EXISTS) &&
-                 (br_ln_result == PATCH_PORT_EXISTS);
+        if (br_int_result != PATCH_PORT_EXISTS
+            || br_ln_result != PATCH_PORT_EXISTS) {
+            status.pending = true;
+        }
+        if (br_int_result == PATCH_PORT_INSERTED
+            || br_ln_result == PATCH_PORT_INSERTED) {
+            status.staged = true;
+        }
         free(name1);
         free(name2);
     }
     sbrec_port_binding_index_destroy_row(target);
-    return synced;
+    return status;
 }
 
 /* Obtains external-ids:ovn-bridge-mappings from OVSDB and adds patch ports for
  * the local bridge mappings.  Removes any patch ports for bridge mappings that
- * already existed from 'existing_ports'.
- *
- * Returns true if nothing was written to the OVS database, false if a change
- * was staged and therefore ovs-vswitchd still has to apply it. */
-static bool
+ * already existed from 'existing_ports'. */
+static struct ovs_sync_status
 add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
                     struct ovsdb_idl_index *sbrec_port_binding_by_type,
                     const struct ovsrec_bridge_table *bridge_table,
@@ -327,7 +328,7 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
     /* Patch ports of each bridge, indexed by peer name. */
     struct shash peers_by_bridge = SHASH_INITIALIZER(&peers_by_bridge);
 
-    bool l2gateway_synced =
+    struct ovs_sync_status l2gateway_status =
         add_bridge_mappings_by_type(ovs_idl_txn, sbrec_port_binding_by_type,
                                     br_int, existing_ports, chassis,
                                     &bridge_mappings, "l2gateway",
@@ -340,7 +341,7 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
      * run but don't unnecessarily pollute the log file; pass
      * 'log_missing_bridge = false'.
      */
-    bool localnet_synced =
+    struct ovs_sync_status localnet_status =
         add_bridge_mappings_by_type(ovs_idl_txn, sbrec_port_binding_by_type,
                                     br_int, existing_ports, NULL,
                                     &bridge_mappings, "localnet",
@@ -349,7 +350,10 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
 
     destroy_patch_peers(&peers_by_bridge);
     shash_destroy(&bridge_mappings);
-    return l2gateway_synced && localnet_synced;
+    return (struct ovs_sync_status) {
+        .staged = l2gateway_status.staged || localnet_status.staged,
+        .pending = l2gateway_status.pending || localnet_status.pending,
+    };
 }
 
 static const struct ovsrec_port *
@@ -369,11 +373,8 @@ get_port(struct ovsdb_idl_index *ovsrec_port_by_name, const char *name)
 /* Adds to the local OVS database the patch ports required by the localnet
  * and l2gateway ports that are local to this chassis and removes the ones
  * that are no longer needed.  The database is only updated if 'ovs_idl_txn'
- * is non-NULL.
- *
- * Returns true if nothing was written to the OVS database, false if a change
- * was staged and therefore ovs-vswitchd still has to apply it. */
-bool
+ * is non-NULL. */
+struct ovs_sync_status
 patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
           struct ovsdb_idl_index *sbrec_port_binding_by_type,
           const struct ovsrec_bridge_table *bridge_table,
@@ -419,13 +420,13 @@ patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
     /* Create in the database any patch ports that should exist.  Remove from
      * 'existing_ports' any patch ports that do exist in the database and
      * should be there. */
-    bool synced = add_bridge_mappings(ovs_idl_txn, sbrec_port_binding_by_type,
-                                      bridge_table, ovs_table, br_int,
-                                      &existing_ports, chassis,
-                                      local_datapaths);
+    struct ovs_sync_status status =
+        add_bridge_mappings(ovs_idl_txn, sbrec_port_binding_by_type,
+                            bridge_table, ovs_table, br_int,
+                            &existing_ports, chassis, local_datapaths);
 
     if (!shash_is_empty(&existing_ports)) {
-        synced = false;
+        status.pending = true;
     }
 
     /* Now 'existing_ports' only still contains patch ports that exist in the
@@ -441,9 +442,9 @@ patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
          * interruption during restart/upgrade. */
         if (!daemon_started_recently() && ovs_idl_txn
             && remove_port(bridge_table, port)) {
-            synced = false;
+            status.staged = true;
         }
     }
     shash_destroy(&existing_ports);
-    return synced;
+    return status;
 }

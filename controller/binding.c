@@ -255,11 +255,9 @@ add_or_del_qos_port(const char *ovn_port, bool add)
 #define OVN_QOS_MAX_RATE    34359738360ULL
 
 /* Creates or updates, on the OVS egress 'port', the Qos and Queue rows that
- * implement the QoS configuration requested for 'ovn_port'.
- *
- * Returns true if a change was staged and therefore ovs-vswitchd still has to
- * apply it, false if nothing was written to the OVS database. */
-static bool
+ * implement the QoS configuration requested for 'ovn_port'.  The rows are
+ * only written if 'ovs_idl_txn' is non-NULL. */
+static struct ovs_sync_status
 add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
                         const struct ovsrec_port *port,
                         const struct ovsrec_interface *iface,
@@ -268,14 +266,21 @@ add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
                         unsigned long long burst,
                         uint32_t queue_id, const char *ovn_port)
 {
-    struct smap external_ids = SMAP_INITIALIZER(&external_ids);
-    struct smap other_config = SMAP_INITIALIZER(&other_config);
+    struct ovs_sync_status status = { .staged = false, .pending = false };
 
     const struct ovsrec_qos *qos = port->qos;
     if (qos && !smap_get_bool(&qos->external_ids, "ovn_qos", false)) {
         /* External configured QoS, do not overwrite it. */
-        return false;
+        return status;
     }
+
+    status.pending = true;
+    if (!ovs_idl_txn) {
+        return status;
+    }
+
+    struct smap external_ids = SMAP_INITIALIZER(&external_ids);
+    struct smap other_config = SMAP_INITIALIZER(&other_config);
 
     if (!qos) {
         qos = ovsrec_qos_insert(ovs_idl_txn);
@@ -328,25 +333,27 @@ add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
     ovsrec_queue_verify_external_ids(queue);
     ovsrec_queue_set_external_ids(queue, &external_ids);
     smap_destroy(&external_ids);
-    return true;
+    status.staged = true;
+    return status;
 }
 
 /* Removes from the OVS database the Queue row (and, if it was the last one,
- * the Qos row) that OVN created for 'logical_port'.
- *
- * Returns true if a change was staged and therefore ovs-vswitchd still has to
- * apply it, false if nothing was written to the OVS database. */
-static bool
-remove_stale_qos_entry( const char *logical_port,
+ * the Qos row) that OVN created for 'logical_port'.  The rows are only
+ * removed if 'ovs_idl_txn' is non-NULL. */
+static struct ovs_sync_status
+remove_stale_qos_entry(struct ovsdb_idl_txn *ovs_idl_txn,
+                       const char *logical_port,
                        struct ovsdb_idl_index *ovsrec_port_by_qos,
                        const struct ovsrec_qos_table *qos_table,
                        struct hmap *queue_map)
 {
+    struct ovs_sync_status status = { .staged = false, .pending = false };
+
     struct qos_queue *q = find_qos_queue(
             queue_map, hash_string(logical_port, 0),
             logical_port);
     if (!q) {
-        return false;
+        return status;
     }
 
     const struct ovsrec_qos *qos;
@@ -361,6 +368,11 @@ remove_stale_qos_entry( const char *logical_port,
                     &queue->external_ids, "ovn_port");
             if (!ovn_port || strcmp(ovn_port, q->port)) {
                 continue;
+            }
+
+            status.pending = true;
+            if (!ovs_idl_txn) {
+                return status;
             }
 
             ovsrec_qos_update_queues_delkey(qos, qos->key_queues[i]);
@@ -378,18 +390,17 @@ remove_stale_qos_entry( const char *logical_port,
             hmap_remove(queue_map, &q->node);
             qos_queue_erase_entry(q);
 
-            return true;
+            status.staged = true;
+            return status;
         }
     }
-    return false;
+    return status;
 }
 
 /* Brings the OVS QoS configuration in line with the QoS options of 'pb',
  * removing any stale configuration if QoS is no longer requested for it.
- *
- * Returns true if a change was staged and therefore ovs-vswitchd still has to
- * apply it, false if nothing was written to the OVS database. */
-static bool
+ * The database is only updated if 'ovs_idl_txn' is non-NULL. */
+static struct ovs_sync_status
 configure_qos(const struct sbrec_port_binding *pb,
               struct ovsdb_idl_txn *ovs_idl_txn,
               struct ovsdb_idl_index *ovsrec_port_by_qos,
@@ -408,12 +419,12 @@ configure_qos(const struct sbrec_port_binding *pb,
 
     if ((!min_rate && !max_rate && !burst) || !queue_id) {
         /* Qos is not configured for this port. */
-        return remove_stale_qos_entry(pb->logical_port,
+        return remove_stale_qos_entry(ovs_idl_txn, pb->logical_port,
                                       ovsrec_port_by_qos,
                                       qos_table, qos_map);
     }
 
-    bool updated = false;
+    struct ovs_sync_status status = { .staged = false, .pending = false };
     const char *network = smap_get(&pb->options, "qos_physical_network");
     uint32_t hash = hash_string(pb->logical_port, 0);
     struct qos_queue *q = find_qos_queue(qos_map, hash,
@@ -432,10 +443,10 @@ configure_qos(const struct sbrec_port_binding *pb,
         }
         if (iface) {
             /* Add new QoS entries. */
-            updated = add_ovs_qos_table_entry(ovs_idl_txn, port, iface,
-                                              min_rate, max_rate, burst,
-                                              queue_id, pb->logical_port);
-            if (updated) {
+            status = add_ovs_qos_table_entry(ovs_idl_txn, port, iface,
+                                             min_rate, max_rate, burst,
+                                             queue_id, pb->logical_port);
+            if (status.staged) {
                 if (!q) {
                     q = xzalloc(sizeof *q);
                     hmap_insert(qos_map, &q->node, hash);
@@ -451,15 +462,14 @@ configure_qos(const struct sbrec_port_binding *pb,
         }
         shash_destroy(&bridge_mappings);
     }
-    return updated;
+    return status;
 }
 
 /* Applies the QoS configuration changes that were recorded for the ports
- * added to or removed from this chassis since the last call.
- *
- * Returns true if nothing was written to the OVS database, false if a change
- * was staged and therefore ovs-vswitchd still has to apply it. */
-bool
+ * added to or removed from this chassis since the last call.  The database
+ * is only updated if 'ovs_idl_txn' is non-NULL; otherwise the recorded
+ * changes are kept for the next call. */
+struct ovs_sync_status
 update_qos(struct ovsdb_idl_index *sbrec_port_binding_by_name,
            struct ovsdb_idl_txn *ovs_idl_txn,
            struct ovsdb_idl_index *ovsrec_port_by_qos,
@@ -471,27 +481,37 @@ update_qos(struct ovsdb_idl_index *sbrec_port_binding_by_name,
     /* Remove qos for any ports for which we could not do it before */
     const struct sbrec_port_binding *pb;
 
-    bool qos_synced = true;
+    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status port_status;
 
     struct shash_node *node;
     SHASH_FOR_EACH_SAFE (node, &_qos_ports) {
         struct qos_port *qos_port = (struct qos_port *) node->data;
+        port_status = (struct ovs_sync_status) { .staged = false,
+                                                 .pending = false };
         if (qos_port->added) {
             pb = lport_lookup_by_name(sbrec_port_binding_by_name,
                                       node->name);
-            if (pb && configure_qos(pb, ovs_idl_txn, ovsrec_port_by_qos,
-                                    qos_table, qos_map, ovs_table,
-                                    bridge_table)) {
-                qos_synced = false;
+            if (pb) {
+                port_status = configure_qos(pb, ovs_idl_txn,
+                                            ovsrec_port_by_qos, qos_table,
+                                            qos_map, ovs_table, bridge_table);
             }
-        } else if (remove_stale_qos_entry(node->name, ovsrec_port_by_qos,
-                                          qos_table, qos_map)) {
-            qos_synced = false;
+        } else {
+            port_status = remove_stale_qos_entry(ovs_idl_txn, node->name,
+                                                 ovsrec_port_by_qos,
+                                                 qos_table, qos_map);
+        }
+        status.staged |= port_status.staged;
+        status.pending |= port_status.pending;
+
+        if (!ovs_idl_txn) {
+            continue;
         }
         free(qos_port);
         shash_delete(&_qos_ports, node);
     }
-    return qos_synced;
+    return status;
 }
 
 static const struct ovsrec_queue *

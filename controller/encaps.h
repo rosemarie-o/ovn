@@ -39,18 +39,19 @@ struct sbrec_chassis;
 struct sbrec_sb_global;
 struct ovsrec_open_vswitch_table;
 struct sset;
+struct ovs_sync_status;
 
 void encaps_register_ovs_idl(struct ovsdb_idl *);
-bool encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
-                struct ovsdb_idl_txn *ovnsb_idl_txn,
-                const struct ovsrec_bridge *br_int,
-                const struct sbrec_chassis_table *,
-                const struct sbrec_chassis *,
-                const struct sbrec_sb_global *,
-                const struct ovsrec_open_vswitch_table *,
-                const struct sset *transport_zones,
-                const struct ovsrec_bridge_table *bridge_table,
-                bool is_ha_chassis_member);
+struct ovs_sync_status encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
+                                  struct ovsdb_idl_txn *ovnsb_idl_txn,
+                                  const struct ovsrec_bridge *br_int,
+                                  const struct sbrec_chassis_table *,
+                                  const struct sbrec_chassis *,
+                                  const struct sbrec_sb_global *,
+                                  const struct ovsrec_open_vswitch_table *,
+                                  const struct sset *transport_zones,
+                                  const struct ovsrec_bridge_table *,
+                                  bool is_ha_chassis_member);
 
 bool is_flow_based_tunnels_enabled(
     const struct ovsrec_open_vswitch_table *ovs_table,

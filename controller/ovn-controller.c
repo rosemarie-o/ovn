@@ -9360,7 +9360,7 @@ main(int argc, char *argv[])
                                      chassis, mac_cache_data);
                     }
 
-                    if (increment_next_cfg && cfg && ovs_idl_txn) {
+                    if (ovs_synced.staged && cfg && ovs_idl_txn) {
                         /* The verify and write of a read-verify-write.
                          * This means if next_cfg has been incremented during
                          * this iteration the ovs txn will fail, but it will
@@ -9372,7 +9372,7 @@ main(int argc, char *argv[])
 
                     /* Wait for config to be applied to OVS before incrementing
                      * nb_cfg so --wait=hv properly waits. */
-                    if (all_ofports_assigned(br_int) &&
+                    if (all_ofports_assigned(br_int) && !ovs_synced.pending &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
                          * and pair them through the barrier ack so the

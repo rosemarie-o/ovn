@@ -41,6 +41,7 @@ struct sset;
 struct sbrec_port_binding;
 struct ds;
 struct if_status_mgr;
+struct ovs_sync_status;
 
 struct binding_ctx_in {
     struct ovsdb_idl_txn *ovnsb_idl_txn;
@@ -279,13 +280,14 @@ void binding_destroy(void);
 
 void destroy_qos_map(struct hmap *);
 
-bool update_qos(struct ovsdb_idl_index * sbrec_port_binding_by_name,
-                struct ovsdb_idl_txn *ovs_idl_txn,
-                struct ovsdb_idl_index *ovsrec_port_by_qos,
-                const struct ovsrec_qos_table *qos_table,
-                struct hmap *qos_map,
-                const struct ovsrec_open_vswitch_table *ovs_table,
-                const struct ovsrec_bridge_table *bridge_table);
+struct ovs_sync_status update_qos(
+    struct ovsdb_idl_index *sbrec_port_binding_by_name,
+    struct ovsdb_idl_txn *ovs_idl_txn,
+    struct ovsdb_idl_index *ovsrec_port_by_qos,
+    const struct ovsrec_qos_table *qos_table,
+    struct hmap *qos_map,
+    const struct ovsrec_open_vswitch_table *ovs_table,
+    const struct ovsrec_bridge_table *bridge_table);
 
 bool lport_maybe_postpone(const struct sbrec_port_binding *pb,
                           const struct sbrec_chassis *chassis_rec,

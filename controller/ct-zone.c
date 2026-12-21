@@ -21,6 +21,7 @@
 #include "ct-zone.h"
 #include "local_data.h"
 #include "openvswitch/vlog.h"
+#include "ovn-controller.h"
 
 VLOG_DEFINE_THIS_MODULE(ct_zone);
 
@@ -288,17 +289,17 @@ ct_zones_update(const struct simap *local_lports,
 }
 
 /* Writes the pending ct zone limits in 'ctx' to the OVS Datapath ct_zones.
- *
- * Returns true if nothing was written to the OVS database, false if a change
- * was staged and therefore ovs-vswitchd still has to apply it. */
-bool
+ * The database is only updated if 'ovs_idl_txn' is non-NULL. */
+struct ovs_sync_status
 ct_zones_commit(const struct ovsrec_bridge *br_int,
                 const struct ovsrec_datapath *ovs_dp,
                 struct ovsdb_idl_txn *ovs_idl_txn,
                 struct ct_zone_ctx *ctx)
 {
+    struct ovs_sync_status status = { .staged = false, .pending = false };
+
     if (shash_is_empty(&ctx->pending)) {
-        return true;
+        return status;
     }
 
     struct ovsrec_ct_zone **all_zones =
@@ -307,60 +308,73 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
         all_zones[ovs_dp->key_ct_zones[i]] = ovs_dp->value_ct_zones[i];
     }
 
-    bool ct_zones_synced = true;
-
     struct shash_node *iter;
     SHASH_FOR_EACH (iter, &ctx->pending) {
         struct ct_zone_pending_entry *ctzpe = iter->data;
         struct ct_zone *ct_zone = &ctzpe->ct_zone;
 
-        /* The transaction is open, so any pending entries in the
-         * CT_ZONE_DB_QUEUED must be sent and any in CT_ZONE_DB_QUEUED
-         * need to be retried. */
+        /* Any pending entries in the CT_ZONE_DB_QUEUED must be sent and any
+         * in CT_ZONE_DB_SENT need to be retried. */
         if (ctzpe->state != CT_ZONE_DB_QUEUED
             && ctzpe->state != CT_ZONE_DB_SENT) {
             continue;
         }
 
-        char *user_str = xasprintf("ct-zone-%s", iter->name);
-        if (ctzpe->add) {
-            char *zone_str = xasprintf("%"PRIu16, ct_zone->zone);
-            struct smap_node *node =
-                    smap_get_node(&br_int->external_ids, user_str);
-            if (!node || strcmp(node->value, zone_str)) {
-                ovsrec_bridge_update_external_ids_setkey(br_int,
-                                                         user_str, zone_str);
+        if (ovs_idl_txn) {
+            char *user_str = xasprintf("ct-zone-%s", iter->name);
+            if (ctzpe->add) {
+                char *zone_str = xasprintf("%"PRIu16, ct_zone->zone);
+                struct smap_node *node =
+                        smap_get_node(&br_int->external_ids, user_str);
+                if (!node || strcmp(node->value, zone_str)) {
+                    ovsrec_bridge_update_external_ids_setkey(br_int, user_str,
+                                                             zone_str);
+                }
+                free(zone_str);
+            } else {
+                if (smap_get(&br_int->external_ids, user_str)) {
+                    ovsrec_bridge_update_external_ids_delkey(br_int,
+                                                             user_str);
+                }
             }
-            free(zone_str);
-        } else {
-            if (smap_get(&br_int->external_ids, user_str)) {
-                ovsrec_bridge_update_external_ids_delkey(br_int, user_str);
-            }
+            free(user_str);
         }
-        free(user_str);
 
         struct ovsrec_ct_zone *ovs_zone = all_zones[ct_zone->zone];
         if ((!ctzpe->add || ct_zone->limit < 0) && ovs_zone) {
-            ovsrec_datapath_update_ct_zones_delkey(ovs_dp, ct_zone->zone);
-            ct_zones_synced = false;
+            status.pending = true;
+            if (ovs_idl_txn) {
+                ovsrec_datapath_update_ct_zones_delkey(ovs_dp, ct_zone->zone);
+                status.staged = true;
+            }
         } else if (ctzpe->add && ct_zone->limit >= 0) {
             if (!ovs_zone) {
-                ovs_zone = ovsrec_ct_zone_insert(ovs_idl_txn);
-                ovsrec_datapath_update_ct_zones_setkey(ovs_dp, ct_zone->zone,
-                                                       ovs_zone);
-                ct_zones_synced = false;
+                status.pending = true;
+                if (ovs_idl_txn) {
+                    ovs_zone = ovsrec_ct_zone_insert(ovs_idl_txn);
+                    ovsrec_datapath_update_ct_zones_setkey(ovs_dp,
+                                                           ct_zone->zone,
+                                                           ovs_zone);
+                    status.staged = true;
+                }
             }
-            if (!ovs_zone->n_limit || *ovs_zone->limit != ct_zone->limit) {
-                ovsrec_ct_zone_set_limit(ovs_zone, &ct_zone->limit, 1);
-                ct_zones_synced = false;
+            if (ovs_zone && (!ovs_zone->n_limit
+                             || *ovs_zone->limit != ct_zone->limit)) {
+                status.pending = true;
+                if (ovs_idl_txn) {
+                    ovsrec_ct_zone_set_limit(ovs_zone, &ct_zone->limit, 1);
+                    status.staged = true;
+                }
             }
         }
 
-        ctzpe->state = CT_ZONE_DB_SENT;
+        if (ovs_idl_txn) {
+            ctzpe->state = CT_ZONE_DB_SENT;
+        }
     }
 
     free(all_zones);
-    return ct_zones_synced;
+    return status;
 }
 
 void
