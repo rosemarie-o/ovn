@@ -8543,7 +8543,7 @@ all_ofports_assigned(const struct ovsrec_bridge *br)
                 static struct vlog_rate_limit rl = VLOG_RATE_LIMIT_INIT(1, 5);
                 VLOG_WARN_RL(&rl, "ofport assignment failed for interface "
                                   "'%s' on '%s'", iface->name, br->name);
-                return false;
+                return true;
             }
         }
     }
