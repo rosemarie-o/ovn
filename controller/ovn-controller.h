@@ -24,6 +24,11 @@ struct ovsrec_bridge_table;
 const struct ovsrec_bridge *get_bridge(const struct ovsrec_bridge_table *,
                                        const char *br_name);
 
+struct ovs_sync_status {
+    bool staged;    /* Wrote to the ovs txn -> bump next_cfg. */
+    bool pending;   /* ovsdb doesn't match desired state yet. */
+};
+
 enum chassis_tunnel_type get_tunnel_type(const char *name);
 
 #endif /* controller/ovn-controller.h */

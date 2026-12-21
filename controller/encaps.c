@@ -762,7 +762,7 @@ create_port_based_tunnels(struct tunnel_ctx *tc,
  *
  * Returns true if nothing was written to the OVS database, false if a change
  * was staged and therefore ovs-vswitchd still has to apply it. */
-bool
+struct ovs_sync_status
 encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
            struct ovsdb_idl_txn *ovnsb_idl_txn,
            const struct ovsrec_bridge *br_int,
