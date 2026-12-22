@@ -21,6 +21,7 @@
 struct hmap;
 struct ovsdb_idl;
 struct ovsdb_idl_index;
+struct ovsdb_idl_txn;
 struct ovsrec_bridge;
 struct ovsrec_interface_table;
 struct ovsrec_open_vswitch_table;
@@ -32,7 +33,8 @@ struct ovs_sync_status;
 
 void bfd_register_ovs_idl(struct ovsdb_idl *);
 
-struct ovs_sync_status bfd_run(const struct ovsrec_interface_table *,
+struct ovs_sync_status bfd_run(struct ovsdb_idl_txn *ovs_idl_txn,
+                               const struct ovsrec_interface_table *,
                                const struct ovsrec_bridge *,
                                const struct sset *,
                                const struct sbrec_chassis *,

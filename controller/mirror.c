@@ -110,8 +110,10 @@ mirror_destroy(void)
 }
 
 /* Creates, updates and removes the OVS mirrors for the mirrors that are
- * attached to ports bound to this chassis.  The database is only updated if
- * 'ovs_idl_txn' is non-NULL. */
+ * attached to ports bound to this chassis.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
 mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
            const struct ovsrec_mirror_table *ovs_mirror_table,
@@ -291,7 +293,10 @@ ovn_mirror_add_lport(struct ovn_mirror *m, struct local_binding *lbinding)
     }
 }
 
-/* Sets the tunnel options of 'iface' as required by 'm->sb_mirror'. */
+/* Sets the tunnel options of 'iface' as required by 'm->sb_mirror'.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static void
 set_mirror_iface_options(struct ovn_mirror *m,
                          struct ovsdb_idl_txn *ovs_idl_txn,

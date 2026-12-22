@@ -491,7 +491,9 @@ chassis_tzones_overlap(const struct sset *transport_zones,
 }
 
 /* Removes from 'old_br_int' the tunnel ports whose name starts with 'prefix'.
- * The ports are only removed if 'ovs_idl_txn' is non-NULL. */
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 clear_old_tunnels(struct ovsdb_idl_txn *ovs_idl_txn,
                   const struct ovsrec_bridge *old_br_int, const char *prefix,
@@ -795,8 +797,10 @@ create_port_based_tunnels(struct tunnel_ctx *tc,
 }
 
 /* Creates, updates and removes the OVS tunnel ports that this chassis needs
- * in order to reach the other chassis in its transport zones.  The database
- * is only updated if 'ovs_idl_txn' is non-NULL. */
+ * in order to reach the other chassis in its transport zones.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
 encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
            struct ovsdb_idl_txn *ovnsb_idl_txn,

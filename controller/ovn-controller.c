@@ -9202,6 +9202,7 @@ main(int argc, char *argv[])
                             stopwatch_start(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
                             struct ovs_sync_status bfd_synced = bfd_run(
+                                ovs_idl_txn,
                                 ovsrec_interface_table_get(ovs_idl_loop.idl),
                                 br_int, &bfd_chassis_data->bfd_chassis,
                                 chassis, sbrec_sb_global_table_get(

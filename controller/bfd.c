@@ -181,9 +181,13 @@ bfd_calculate_chassis(
 }
 
 /* Enables or disables BFD on the tunnel interfaces of 'br_int', as required
- * by 'bfd_chassis'.  Must only be called while an OVS transaction is open. */
+ * by 'bfd_chassis'.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
-bfd_run(const struct ovsrec_interface_table *interface_table,
+bfd_run(struct ovsdb_idl_txn *ovs_idl_txn,
+        const struct ovsrec_interface_table *interface_table,
         const struct ovsrec_bridge *br_int,
         const struct sset *bfd_chassis,
         const struct sbrec_chassis *chassis_rec,
@@ -264,21 +268,26 @@ bfd_run(const struct ovsrec_interface_table *interface_table,
                  *  - Or if CMS has updated BFD config options.
                  */
                 if (!smap_equal(&iface->bfd, &bfd)) {
-                    ovsrec_interface_verify_bfd(iface);
-                    ovsrec_interface_set_bfd(iface, &bfd);
-                    VLOG_INFO("Enabled BFD on interface %s", iface->name);
                     status.pending = true;
-                    status.staged = true;
+                    if (ovs_idl_txn) {
+                        ovsrec_interface_verify_bfd(iface);
+                        ovsrec_interface_set_bfd(iface, &bfd);
+                        VLOG_INFO("Enabled BFD on interface %s", iface->name);
+                        status.staged = true;
+                    }
                 }
             } else {
                 /* We need to disable BFD for this interface if it was enabled
                  * earlier. */
                 if (smap_count(&iface->bfd)) {
-                    ovsrec_interface_verify_bfd(iface);
-                    ovsrec_interface_set_bfd(iface, NULL);
-                    VLOG_INFO("Disabled BFD on interface %s", iface->name);
                     status.pending = true;
-                    status.staged = true;
+                    if (ovs_idl_txn) {
+                        ovsrec_interface_verify_bfd(iface);
+                        ovsrec_interface_set_bfd(iface, NULL);
+                        VLOG_INFO("Disabled BFD on interface %s",
+                                  iface->name);
+                        status.staged = true;
+                    }
                 }
             }
         }

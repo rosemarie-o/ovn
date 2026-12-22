@@ -255,8 +255,10 @@ add_or_del_qos_port(const char *ovn_port, bool add)
 #define OVN_QOS_MAX_RATE    34359738360ULL
 
 /* Creates or updates, on the OVS egress 'port', the Qos and Queue rows that
- * implement the QoS configuration requested for 'ovn_port'.  The rows are
- * only written if 'ovs_idl_txn' is non-NULL. */
+ * implement the QoS configuration requested for 'ovn_port'.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
                         const struct ovsrec_port *port,
@@ -338,8 +340,10 @@ add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
 }
 
 /* Removes from the OVS database the Queue row (and, if it was the last one,
- * the Qos row) that OVN created for 'logical_port'.  The rows are only
- * removed if 'ovs_idl_txn' is non-NULL. */
+ * the Qos row) that OVN created for 'logical_port'.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 remove_stale_qos_entry(struct ovsdb_idl_txn *ovs_idl_txn,
                        const char *logical_port,
@@ -399,7 +403,9 @@ remove_stale_qos_entry(struct ovsdb_idl_txn *ovs_idl_txn,
 
 /* Brings the OVS QoS configuration in line with the QoS options of 'pb',
  * removing any stale configuration if QoS is no longer requested for it.
- * The database is only updated if 'ovs_idl_txn' is non-NULL. */
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 configure_qos(const struct sbrec_port_binding *pb,
               struct ovsdb_idl_txn *ovs_idl_txn,
@@ -466,9 +472,10 @@ configure_qos(const struct sbrec_port_binding *pb,
 }
 
 /* Applies the QoS configuration changes that were recorded for the ports
- * added to or removed from this chassis since the last call.  The database
- * is only updated if 'ovs_idl_txn' is non-NULL; otherwise the recorded
- * changes are kept for the next call. */
+ * added to or removed from this chassis since the last call.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
 update_qos(struct ovsdb_idl_index *sbrec_port_binding_by_name,
            struct ovsdb_idl_txn *ovs_idl_txn,

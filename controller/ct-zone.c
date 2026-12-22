@@ -289,7 +289,9 @@ ct_zones_update(const struct simap *local_lports,
 }
 
 /* Writes the pending ct zone limits in 'ctx' to the OVS Datapath ct_zones.
- * The database is only updated if 'ovs_idl_txn' is non-NULL. */
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
 ct_zones_commit(const struct ovsrec_bridge *br_int,
                 const struct ovsrec_datapath *ovs_dp,

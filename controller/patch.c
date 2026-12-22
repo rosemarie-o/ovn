@@ -216,8 +216,10 @@ add_ovs_bridge_mappings(const struct ovsrec_open_vswitch_table *ovs_table,
 }
 
 /* Adds the patch ports needed by the port bindings of type 'pb_type' that are
- * local to this chassis.  The ports are only created if 'ovs_idl_txn' is
- * non-NULL. */
+ * local to this chassis.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
                             struct ovsdb_idl_index *sbrec_port_binding_by_type,
@@ -309,7 +311,10 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
 
 /* Obtains external-ids:ovn-bridge-mappings from OVSDB and adds patch ports for
  * the local bridge mappings.  Removes any patch ports for bridge mappings that
- * already existed from 'existing_ports'. */
+ * already existed from 'existing_ports'.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 static struct ovs_sync_status
 add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
                     struct ovsdb_idl_index *sbrec_port_binding_by_type,
@@ -372,8 +377,10 @@ get_port(struct ovsdb_idl_index *ovsrec_port_by_name, const char *name)
 
 /* Adds to the local OVS database the patch ports required by the localnet
  * and l2gateway ports that are local to this chassis and removes the ones
- * that are no longer needed.  The database is only updated if 'ovs_idl_txn'
- * is non-NULL. */
+ * that are no longer needed.
+ *
+ * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
+ * staged=true if any write was done (only when there's an ovs_idl_txn). */
 struct ovs_sync_status
 patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
           struct ovsdb_idl_index *sbrec_port_binding_by_type,
