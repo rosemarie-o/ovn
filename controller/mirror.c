@@ -43,7 +43,9 @@ struct ovn_mirror {
     struct vector mirror_src_lports; /* Vector of struct local_binding *. */
     struct vector mirror_dst_lports; /* Vector of struct local_binding *. */
 
-    struct ovs_sync_status sync;
+    /* Set pending=true if any write to ovs is intended, and staged=true if any
+     * write was done (only when there's an ovs_idl_txn). */
+    struct ovs_sync_status ovs_sync_status;
 };
 
 static struct ovn_mirror *ovn_mirror_create(char *mirror_name);
@@ -192,8 +194,8 @@ mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
     SHASH_FOR_EACH (node, &ovn_mirrors) {
         struct ovn_mirror *m = node->data;
         sync_ovn_mirror(m, ovs_idl_txn, br_int, &ovs_local_mirror_ports);
-        ovs_sync_status.staged |= m->sync.staged;
-        ovs_sync_status.pending |= m->sync.pending;
+        ovs_sync_status.staged |= m->ovs_sync_status.staged;
+        ovs_sync_status.pending |= m->ovs_sync_status.pending;
     }
 
     SHASH_FOR_EACH_SAFE (node, &ovn_mirrors) {
@@ -294,7 +296,7 @@ ovn_mirror_add_lport(struct ovn_mirror *m, struct local_binding *lbinding)
     }
 }
 
-/* Sets the tunnel options of 'iface' as required by 'm->sb_mirror'.
+/* Sets the tunnel options of 'iface' according to 'm->sb_mirror'.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */
@@ -316,10 +318,10 @@ set_mirror_iface_options(struct ovn_mirror *m,
         smap_add(&options, "erspan_ver", "1");
     }
     if (!smap_equal(&iface->options, &options)) {
-        m->sync.pending = true;
+        m->ovs_sync_status.pending = true;
         if (ovs_idl_txn) {
             ovsrec_interface_set_options(iface, &options);
-            m->sync.staged = true;
+            m->ovs_sync_status.staged = true;
         }
     }
 
@@ -341,12 +343,12 @@ check_and_update_interface_table(struct ovn_mirror *m,
                                  const struct ovsrec_bridge *br_int)
 {
     if (!m->ovs_mirror->output_port) {
-        m->sync.pending = true;
+        m->ovs_sync_status.pending = true;
         if (ovs_idl_txn) {
             const struct ovsrec_port *mirror_port =
                 create_mirror_port(m, ovs_idl_txn, br_int);
             ovsrec_mirror_set_output_port(m->ovs_mirror, mirror_port);
-            m->sync.staged = true;
+            m->ovs_sync_status.staged = true;
         }
         return;
     }
@@ -354,10 +356,10 @@ check_and_update_interface_table(struct ovn_mirror *m,
     char *type = get_mirror_tunnel_type(m->sb_mirror);
 
     if (strcmp(type, iface->type)) {
-        m->sync.pending = true;
+        m->ovs_sync_status.pending = true;
         if (ovs_idl_txn) {
             ovsrec_interface_set_type(iface, type);
-            m->sync.staged = true;
+            m->ovs_sync_status.staged = true;
         }
     }
     set_mirror_iface_options(m, ovs_idl_txn, iface);
@@ -391,8 +393,7 @@ sync_ovn_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
         check_and_update_interface_table(m, ovs_idl_txn, br_int);
 
         /* For upgradability, set the "ovn-owned" in case it was not set when
-         * the port was created.  Without a transaction the output port may
-         * not exist yet. */
+         * the port was created (only created if 'ovs_idl_txn'). */
         if (ovs_idl_txn
             && !smap_get_bool(&m->ovs_mirror->output_port->external_ids,
                               "ovn-owned", false)) {
@@ -408,10 +409,10 @@ sync_ovn_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
             return;
         }
         if (mirror_port != m->ovs_mirror->output_port) {
-            m->sync.pending = true;
+            m->ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_mirror_set_output_port(m->ovs_mirror, mirror_port);
-                m->sync.staged = true;
+                m->ovs_sync_status.staged = true;
             }
         }
     }
@@ -467,8 +468,8 @@ create_mirror_port(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
     ovsrec_port_set_name(port, port_name);
     ovsrec_port_set_interfaces(port, &iface, 1);
     ovsrec_bridge_update_ports_addvalue(br_int, port);
-    m->sync.pending = true;
-    m->sync.staged = true;
+    m->ovs_sync_status.pending = true;
+    m->ovs_sync_status.staged = true;
 
     const struct smap port_external_ids =
         SMAP_CONST1(&port_external_ids, "ovn-owned", "true");
@@ -491,7 +492,7 @@ create_ovs_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
         }
     }
 
-    m->sync.pending = true;
+    m->ovs_sync_status.pending = true;
     if (!ovs_idl_txn) {
         return;
     }
@@ -509,7 +510,7 @@ create_ovs_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
     ovsrec_mirror_set_external_ids(m->ovs_mirror, &external_ids);
 
     ovsrec_bridge_update_mirrors_addvalue(br_int, m->ovs_mirror);
-    m->sync.staged = true;
+    m->ovs_sync_status.staged = true;
 }
 
 /* Returns true if 'ports' and 'cur_ports' hold the same set of ports. */
@@ -546,10 +547,10 @@ sync_ovs_mirror_ports(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
 
     if (vector_is_empty(&m->mirror_src_lports)) {
         if (m->ovs_mirror->n_select_src_port) {
-            m->sync.pending = true;
+            m->ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_mirror_set_select_src_port(m->ovs_mirror, NULL, 0);
-                m->sync.staged = true;
+                m->ovs_sync_status.staged = true;
             }
         }
     } else {
@@ -567,11 +568,11 @@ sync_ovs_mirror_ports(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
         if (!mirror_port_sets_equal(ovs_ports, n_lports,
                                     m->ovs_mirror->select_src_port,
                                     m->ovs_mirror->n_select_src_port)) {
-            m->sync.pending = true;
+            m->ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_mirror_set_select_src_port(m->ovs_mirror, ovs_ports,
                                                   n_lports);
-                m->sync.staged = true;
+                m->ovs_sync_status.staged = true;
             }
         }
         free(ovs_ports);
@@ -579,10 +580,10 @@ sync_ovs_mirror_ports(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
 
     if (vector_is_empty(&m->mirror_dst_lports)) {
         if (m->ovs_mirror->n_select_dst_port) {
-            m->sync.pending = true;
+            m->ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_mirror_set_select_dst_port(m->ovs_mirror, NULL, 0);
-                m->sync.staged = true;
+                m->ovs_sync_status.staged = true;
             }
         }
     } else {
@@ -600,11 +601,11 @@ sync_ovs_mirror_ports(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
         if (!mirror_port_sets_equal(ovs_ports, n_lports,
                                     m->ovs_mirror->select_dst_port,
                                     m->ovs_mirror->n_select_dst_port)) {
-            m->sync.pending = true;
+            m->ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_mirror_set_select_dst_port(m->ovs_mirror, ovs_ports,
                                                   n_lports);
-                m->sync.staged = true;
+                m->ovs_sync_status.staged = true;
             }
         }
         free(ovs_ports);
@@ -615,7 +616,7 @@ static void
 delete_ovs_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
                   const struct ovsrec_bridge *br_int)
 {
-    m->sync.pending = true;
+    m->ovs_sync_status.pending = true;
     if (!ovs_idl_txn) {
         return;
     }
@@ -632,5 +633,5 @@ delete_ovs_mirror(struct ovn_mirror *m, struct ovsdb_idl_txn *ovs_idl_txn,
         }
     }
     ovsrec_mirror_delete(m->ovs_mirror);
-    m->sync.staged = true;
+    m->ovs_sync_status.staged = true;
 }
