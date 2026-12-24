@@ -9379,8 +9379,8 @@ main(int argc, char *argv[])
                      * successful or not, so that means this condition will
                      * never succeed on the same iteration as a write, which is
                      * okay, because cur_cfg has to catch up. */
-                    if (all_ofports_assigned(br_int) &&
-                        !ovs_sync_status.pending &&
+                    if (!ovs_sync_status.pending &&
+                        all_ofports_assigned(br_int) &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
                          * and pair them through the barrier ack so the
