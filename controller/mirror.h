@@ -16,8 +16,6 @@
 #ifndef OVN_MIRROR_H
 #define OVN_MIRROR_H 1
 
-#include <stdbool.h>
-
 struct ovsdb_idl_txn;
 struct ovsrec_mirror_table;
 struct sbrec_mirror_table;
