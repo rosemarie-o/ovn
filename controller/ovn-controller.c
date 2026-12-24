@@ -9008,7 +9008,7 @@ main(int argc, char *argv[])
         /* Increment next_cfg to signal that ovn-controller has applied some
          * changes to OVS. Wait for cur_cfg to catch up (i.e. ovs-vswitchd
          * has installed them) before incrementing nb_cfg. */
-        struct ovs_sync_status ovs_synced = {
+        struct ovs_sync_status ovs_sync_status = {
             .staged = false, .pending = false };
 
         /* Enable ACL matching for double tagged traffic. */
@@ -9126,13 +9126,13 @@ main(int argc, char *argv[])
                                                              chassis->name);
                         sset_destroy(&tmp);
                     }
-                    struct ovs_sync_status encaps_synced = encaps_run(
+                    struct ovs_sync_status encaps_sync_status = encaps_run(
                                ovs_idl_txn, ovnsb_idl_txn, br_int,
                                sbrec_chassis_table_get(ovnsb_idl_loop.idl),
                                chassis, sbg, ovs_table, &transport_zones,
                                bridge_table, is_ha_chassis_member);
-                    ovs_synced.staged |= encaps_synced.staged;
-                    ovs_synced.pending |= encaps_synced.pending;
+                    ovs_sync_status.staged |= encaps_sync_status.staged;
+                    ovs_sync_status.pending |= encaps_sync_status.pending;
 
                     ovn_netlink_notifiers_run();
 
@@ -9190,18 +9190,20 @@ main(int argc, char *argv[])
                         if (ct_zones_data) {
                             stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                             time_msec());
-                            struct ovs_sync_status ct_zones_synced =
+                            struct ovs_sync_status ct_zone_sync_status =
                                 ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
                                                 &ct_zones_data->ctx);
                             stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
                                            time_msec());
-                            ovs_synced.staged |= ct_zones_synced.staged;
-                            ovs_synced.pending |= ct_zones_synced.pending;
+                            ovs_sync_status.staged |=
+                                ct_zone_sync_status.staged;
+                            ovs_sync_status.pending |=
+                                ct_zone_sync_status.pending;
                         }
                         if (bfd_chassis_data) {
                             stopwatch_start(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
-                            struct ovs_sync_status bfd_synced = bfd_run(
+                            struct ovs_sync_status bfd_sync_status = bfd_run(
                                 ovs_idl_txn,
                                 ovsrec_interface_table_get(ovs_idl_loop.idl),
                                 br_int, &bfd_chassis_data->bfd_chassis,
@@ -9210,23 +9212,23 @@ main(int argc, char *argv[])
                                 ovs_table);
                             stopwatch_stop(
                                 BFD_RUN_STOPWATCH_NAME, time_msec());
-                            ovs_synced.staged |= bfd_synced.staged;
-                            ovs_synced.pending |= bfd_synced.pending;
+                            ovs_sync_status.staged |= bfd_sync_status.staged;
+                            ovs_sync_status.pending |= bfd_sync_status.pending;
                         }
                     }
 
                     runtime_data = engine_get_data(&en_runtime_data);
                     if (runtime_data) {
                         stopwatch_start(PATCH_RUN_STOPWATCH_NAME, time_msec());
-                        struct ovs_sync_status patch_ports_synced = patch_run(
+                        struct ovs_sync_status patch_sync_status = patch_run(
                             ovs_idl_txn, sbrec_port_binding_by_type,
                             ovsrec_bridge_table_get(ovs_idl_loop.idl),
                             ovsrec_open_vswitch_table_get(ovs_idl_loop.idl),
                             ovsrec_port_by_name, br_int, chassis,
                             &runtime_data->local_datapaths);
                         stopwatch_stop(PATCH_RUN_STOPWATCH_NAME, time_msec());
-                        ovs_synced.staged |= patch_ports_synced.staged;
-                        ovs_synced.pending |= patch_ports_synced.pending;
+                        ovs_sync_status.staged |= patch_sync_status.staged;
+                        ovs_sync_status.pending |= patch_sync_status.pending;
 
                         if (vif_plug_provider_has_providers() && ovs_idl_txn) {
                             struct vif_plug_ctx_in vif_plug_ctx_in = {
@@ -9290,14 +9292,14 @@ main(int argc, char *argv[])
                                     ovnsb_idl_loop.cur_cfg);
                         stopwatch_stop(PINCTRL_RUN_STOPWATCH_NAME,
                                        time_msec());
-                        struct ovs_sync_status mirrors_synced = mirror_run(
+                        struct ovs_sync_status mirror_sync_status = mirror_run(
                                    ovs_idl_txn,
                                    ovsrec_mirror_table_get(ovs_idl_loop.idl),
                                    sbrec_mirror_table_get(ovnsb_idl_loop.idl),
                                    br_int,
                                    &runtime_data->lbinding_data.bindings);
-                        ovs_synced.staged |= mirrors_synced.staged;
-                        ovs_synced.pending |= mirrors_synced.pending;
+                        ovs_sync_status.staged |= mirror_sync_status.staged;
+                        ovs_sync_status.pending |= mirror_sync_status.pending;
                         /* Updating monitor conditions if runtime data or
                          * logical datapath goups changed. */
                         if (engine_node_changed(&en_runtime_data)
@@ -9343,15 +9345,15 @@ main(int argc, char *argv[])
                             }
                         }
                         if (ovs_idl_txn) {
-                            struct ovs_sync_status update_qos_synced =
+                            struct ovs_sync_status qos_sync_status =
                                 update_qos(
                                      sbrec_port_binding_by_name,
                                      ovs_idl_txn, ovsrec_port_by_qos,
                                      ovsrec_qos_table_get(ovs_idl_loop.idl),
                                      &runtime_data->qos_map,
                                      ovs_table, bridge_table);
-                            ovs_synced.staged |= update_qos_synced.staged;
-                            ovs_synced.pending |= update_qos_synced.pending;
+                            ovs_sync_status.staged |= qos_sync_status.staged;
+                            ovs_sync_status.pending |= qos_sync_status.pending;
                         }
                     }
 
@@ -9361,7 +9363,7 @@ main(int argc, char *argv[])
                                      chassis, mac_cache_data);
                     }
 
-                    if (ovs_synced.staged && cfg && ovs_idl_txn) {
+                    if (ovs_sync_status.staged && cfg && ovs_idl_txn) {
                         /* The verify and write of a read-verify-write.
                          * This means if next_cfg has been incremented during
                          * this iteration the ovs txn will fail, but it will
@@ -9372,8 +9374,13 @@ main(int argc, char *argv[])
                     }
 
                     /* Wait for config to be applied to OVS before incrementing
-                     * nb_cfg so --wait=hv properly waits. */
-                    if (all_ofports_assigned(br_int) && !ovs_synced.pending &&
+                     * nb_cfg so --wait=hv properly waits.
+                     * ovs_sync_status.pending is set whether the write is
+                     * successful or not, so that means this condition will
+                     * never succeed on the same iteration as a write, which is
+                     * okay, because cur_cfg has to catch up. */
+                    if (all_ofports_assigned(br_int) &&
+                        !ovs_sync_status.pending &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
                          * and pair them through the barrier ack so the

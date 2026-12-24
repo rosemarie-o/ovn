@@ -499,7 +499,8 @@ clear_old_tunnels(struct ovsdb_idl_txn *ovs_idl_txn,
                   const struct ovsrec_bridge *old_br_int, const char *prefix,
                   size_t prefix_len)
 {
-    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status ovs_sync_status = {
+        .staged = false, .pending = false };
 
     for (size_t i = 0; i < old_br_int->n_ports; i++) {
         const struct ovsrec_port *port = old_br_int->ports[i];
@@ -508,17 +509,17 @@ clear_old_tunnels(struct ovsdb_idl_txn *ovs_idl_txn,
             smap_get_bool(&port->external_ids, "ovn-evpn-tunnel", false);
         if (!strncmp(port->name, prefix, prefix_len) &&
             (id || evpn_tunnel)) {
-            status.pending = true;
+            ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 VLOG_DBG("Clearing old tunnel port \"%s\" (%s) from bridge "
                          "\"%s\".", port->name, id, old_br_int->name);
                 ovsrec_bridge_update_ports_delvalue(old_br_int, port);
-                status.staged = true;
+                ovs_sync_status.staged = true;
             }
         }
     }
 
-    return status;
+    return ovs_sync_status;
 }
 
 static bool
@@ -834,7 +835,7 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
     VLOG_DBG("Using %s tunnels for this chassis.",
              use_flow_based ? "flow-based" : "port-based");
 
-    struct ovs_sync_status status;
+    struct ovs_sync_status clear_sync_status;
 
     if (!current_br_int_name) {
         /* The controller has just started, we need to look through all
@@ -847,10 +848,10 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
             if (!strcmp(br->name, br_int->name)) {
                 continue;
             }
-            status = clear_old_tunnels(ovs_idl_txn, br, tunnel_prefix,
-                                       prefix_len);
-            tc.sync.staged |= status.staged;
-            tc.sync.pending |= status.pending;
+            clear_sync_status = clear_old_tunnels(ovs_idl_txn, br,
+                                                  tunnel_prefix, prefix_len);
+            tc.sync.staged |= clear_sync_status.staged;
+            tc.sync.pending |= clear_sync_status.pending;
         }
 
         free(tunnel_prefix);
@@ -865,9 +866,10 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
         const struct ovsrec_bridge *old_br_int =
             get_bridge(bridge_table, current_br_int_name);
         if (old_br_int) {
-            status = clear_old_tunnels(ovs_idl_txn, old_br_int, "", 0);
-            tc.sync.staged |= status.staged;
-            tc.sync.pending |= status.pending;
+            clear_sync_status = clear_old_tunnels(ovs_idl_txn, old_br_int,
+                                                  "", 0);
+            tc.sync.staged |= clear_sync_status.staged;
+            tc.sync.pending |= clear_sync_status.pending;
         }
 
         if (ovs_idl_txn) {

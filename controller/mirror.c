@@ -121,7 +121,8 @@ mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
            const struct ovsrec_bridge *br_int,
            struct shash *local_bindings)
 {
-    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status ovs_sync_status = {
+        .staged = false, .pending = false };
 
     struct shash ovn_mirrors = SHASH_INITIALIZER(&ovn_mirrors);
     struct shash ovs_local_mirror_ports =
@@ -158,7 +159,7 @@ mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
 
     if (shash_is_empty(&ovn_mirrors)) {
         shash_destroy(&ovn_mirrors);
-        return status;
+        return ovs_sync_status;
     }
 
     build_ovs_mirror_ports(br_int, &ovs_local_mirror_ports);
@@ -191,8 +192,8 @@ mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
     SHASH_FOR_EACH (node, &ovn_mirrors) {
         struct ovn_mirror *m = node->data;
         sync_ovn_mirror(m, ovs_idl_txn, br_int, &ovs_local_mirror_ports);
-        status.staged |= m->sync.staged;
-        status.pending |= m->sync.pending;
+        ovs_sync_status.staged |= m->sync.staged;
+        ovs_sync_status.pending |= m->sync.pending;
     }
 
     SHASH_FOR_EACH_SAFE (node, &ovn_mirrors) {
@@ -202,7 +203,7 @@ mirror_run(struct ovsdb_idl_txn *ovs_idl_txn,
 
     shash_destroy(&ovn_mirrors);
     shash_destroy(&ovs_local_mirror_ports);
-    return status;
+    return ovs_sync_status;
 }
 
 /* Static functions. */

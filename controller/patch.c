@@ -234,7 +234,8 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
 {
     struct sbrec_port_binding *target =
         sbrec_port_binding_index_init_row(sbrec_port_binding_by_type);
-    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status ovs_sync_status = {
+        .staged = false, .pending = false };
 
     sbrec_port_binding_index_set_type(target, pb_type);
 
@@ -296,17 +297,17 @@ add_bridge_mappings_by_type(struct ovsdb_idl_txn *ovs_idl_txn,
 
         if (br_int_result != PATCH_PORT_EXISTS
             || br_ln_result != PATCH_PORT_EXISTS) {
-            status.pending = true;
+            ovs_sync_status.pending = true;
         }
         if (br_int_result == PATCH_PORT_INSERTED
             || br_ln_result == PATCH_PORT_INSERTED) {
-            status.staged = true;
+            ovs_sync_status.staged = true;
         }
         free(name1);
         free(name2);
     }
     sbrec_port_binding_index_destroy_row(target);
-    return status;
+    return ovs_sync_status;
 }
 
 /* Obtains external-ids:ovn-bridge-mappings from OVSDB and adds patch ports for
@@ -333,7 +334,7 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
     /* Patch ports of each bridge, indexed by peer name. */
     struct shash peers_by_bridge = SHASH_INITIALIZER(&peers_by_bridge);
 
-    struct ovs_sync_status l2gateway_status =
+    struct ovs_sync_status l2gateway_sync_status =
         add_bridge_mappings_by_type(ovs_idl_txn, sbrec_port_binding_by_type,
                                     br_int, existing_ports, chassis,
                                     &bridge_mappings, "l2gateway",
@@ -346,7 +347,7 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
      * run but don't unnecessarily pollute the log file; pass
      * 'log_missing_bridge = false'.
      */
-    struct ovs_sync_status localnet_status =
+    struct ovs_sync_status localnet_sync_status =
         add_bridge_mappings_by_type(ovs_idl_txn, sbrec_port_binding_by_type,
                                     br_int, existing_ports, NULL,
                                     &bridge_mappings, "localnet",
@@ -356,8 +357,9 @@ add_bridge_mappings(struct ovsdb_idl_txn *ovs_idl_txn,
     destroy_patch_peers(&peers_by_bridge);
     shash_destroy(&bridge_mappings);
     return (struct ovs_sync_status) {
-        .staged = l2gateway_status.staged || localnet_status.staged,
-        .pending = l2gateway_status.pending || localnet_status.pending,
+        .staged = l2gateway_sync_status.staged || localnet_sync_status.staged,
+        .pending = l2gateway_sync_status.pending
+                   || localnet_sync_status.pending,
     };
 }
 
@@ -427,13 +429,13 @@ patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
     /* Create in the database any patch ports that should exist.  Remove from
      * 'existing_ports' any patch ports that do exist in the database and
      * should be there. */
-    struct ovs_sync_status status =
+    struct ovs_sync_status ovs_sync_status =
         add_bridge_mappings(ovs_idl_txn, sbrec_port_binding_by_type,
                             bridge_table, ovs_table, br_int,
                             &existing_ports, chassis, local_datapaths);
 
     if (!shash_is_empty(&existing_ports)) {
-        status.pending = true;
+        ovs_sync_status.pending = true;
     }
 
     /* Now 'existing_ports' only still contains patch ports that exist in the
@@ -449,9 +451,9 @@ patch_run(struct ovsdb_idl_txn *ovs_idl_txn,
          * interruption during restart/upgrade. */
         if (!daemon_started_recently() && ovs_idl_txn
             && remove_port(bridge_table, port)) {
-            status.staged = true;
+            ovs_sync_status.staged = true;
         }
     }
     shash_destroy(&existing_ports);
-    return status;
+    return ovs_sync_status;
 }

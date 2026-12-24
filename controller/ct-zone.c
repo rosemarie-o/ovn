@@ -298,10 +298,11 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
                 struct ovsdb_idl_txn *ovs_idl_txn,
                 struct ct_zone_ctx *ctx)
 {
-    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status ovs_sync_status = {
+        .staged = false, .pending = false };
 
     if (shash_is_empty(&ctx->pending)) {
-        return status;
+        return ovs_sync_status;
     }
 
     struct ovsrec_ct_zone **all_zones =
@@ -344,28 +345,28 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
 
         struct ovsrec_ct_zone *ovs_zone = all_zones[ct_zone->zone];
         if ((!ctzpe->add || ct_zone->limit < 0) && ovs_zone) {
-            status.pending = true;
+            ovs_sync_status.pending = true;
             if (ovs_idl_txn) {
                 ovsrec_datapath_update_ct_zones_delkey(ovs_dp, ct_zone->zone);
-                status.staged = true;
+                ovs_sync_status.staged = true;
             }
         } else if (ctzpe->add && ct_zone->limit >= 0) {
             if (!ovs_zone) {
-                status.pending = true;
+                ovs_sync_status.pending = true;
                 if (ovs_idl_txn) {
                     ovs_zone = ovsrec_ct_zone_insert(ovs_idl_txn);
                     ovsrec_datapath_update_ct_zones_setkey(ovs_dp,
                                                            ct_zone->zone,
                                                            ovs_zone);
-                    status.staged = true;
+                    ovs_sync_status.staged = true;
                 }
             }
             if (ovs_zone && (!ovs_zone->n_limit
                              || *ovs_zone->limit != ct_zone->limit)) {
-                status.pending = true;
+                ovs_sync_status.pending = true;
                 if (ovs_idl_txn) {
                     ovsrec_ct_zone_set_limit(ovs_zone, &ct_zone->limit, 1);
-                    status.staged = true;
+                    ovs_sync_status.staged = true;
                 }
             }
         }
@@ -376,7 +377,7 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
     }
 
     free(all_zones);
-    return status;
+    return ovs_sync_status;
 }
 
 void

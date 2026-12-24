@@ -194,10 +194,11 @@ bfd_run(struct ovsdb_idl_txn *ovs_idl_txn,
         const struct sbrec_sb_global_table *sb_global_table,
         const struct ovsrec_open_vswitch_table *ovs_table)
 {
-    struct ovs_sync_status status = { .staged = false, .pending = false };
+    struct ovs_sync_status ovs_sync_status = {
+        .staged = false, .pending = false };
 
     if (!chassis_rec) {
-        return status;
+        return ovs_sync_status;
     }
 
     /* Identify tunnels ports(connected to remote chassis id) to enable bfd */
@@ -268,25 +269,25 @@ bfd_run(struct ovsdb_idl_txn *ovs_idl_txn,
                  *  - Or if CMS has updated BFD config options.
                  */
                 if (!smap_equal(&iface->bfd, &bfd)) {
-                    status.pending = true;
+                    ovs_sync_status.pending = true;
                     if (ovs_idl_txn) {
                         ovsrec_interface_verify_bfd(iface);
                         ovsrec_interface_set_bfd(iface, &bfd);
                         VLOG_INFO("Enabled BFD on interface %s", iface->name);
-                        status.staged = true;
+                        ovs_sync_status.staged = true;
                     }
                 }
             } else {
                 /* We need to disable BFD for this interface if it was enabled
                  * earlier. */
                 if (smap_count(&iface->bfd)) {
-                    status.pending = true;
+                    ovs_sync_status.pending = true;
                     if (ovs_idl_txn) {
                         ovsrec_interface_verify_bfd(iface);
                         ovsrec_interface_set_bfd(iface, NULL);
                         VLOG_INFO("Disabled BFD on interface %s",
                                   iface->name);
-                        status.staged = true;
+                        ovs_sync_status.staged = true;
                     }
                 }
             }
@@ -296,5 +297,5 @@ bfd_run(struct ovsdb_idl_txn *ovs_idl_txn,
     smap_destroy(&bfd);
     sset_destroy(&tunnels);
     sset_destroy(&bfd_ifaces);
-    return status;
+    return ovs_sync_status;
 }
