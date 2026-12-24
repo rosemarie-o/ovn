@@ -9186,35 +9186,29 @@ main(int argc, char *argv[])
 
                     ct_zones_data = engine_get_data(&en_ct_zones);
                     bfd_chassis_data = engine_get_data(&en_bfd_chassis);
-                    if (ovs_idl_txn) {
-                        if (ct_zones_data) {
-                            stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
-                                            time_msec());
-                            struct ovs_sync_status ct_zone_sync_status =
-                                ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
-                                                &ct_zones_data->ctx);
-                            stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
-                                           time_msec());
-                            ovs_sync_status.staged |=
-                                ct_zone_sync_status.staged;
-                            ovs_sync_status.pending |=
-                                ct_zone_sync_status.pending;
-                        }
-                        if (bfd_chassis_data) {
-                            stopwatch_start(
-                                BFD_RUN_STOPWATCH_NAME, time_msec());
-                            struct ovs_sync_status bfd_sync_status = bfd_run(
-                                ovs_idl_txn,
-                                ovsrec_interface_table_get(ovs_idl_loop.idl),
-                                br_int, &bfd_chassis_data->bfd_chassis,
-                                chassis, sbrec_sb_global_table_get(
-                                             ovnsb_idl_loop.idl),
-                                ovs_table);
-                            stopwatch_stop(
-                                BFD_RUN_STOPWATCH_NAME, time_msec());
-                            ovs_sync_status.staged |= bfd_sync_status.staged;
-                            ovs_sync_status.pending |= bfd_sync_status.pending;
-                        }
+                    if (ct_zones_data) {
+                        stopwatch_start(CT_ZONE_COMMIT_STOPWATCH_NAME,
+                                        time_msec());
+                        struct ovs_sync_status ct_zone_sync_status =
+                            ct_zones_commit(br_int, br_int_dp, ovs_idl_txn,
+                                            &ct_zones_data->ctx);
+                        stopwatch_stop(CT_ZONE_COMMIT_STOPWATCH_NAME,
+                                       time_msec());
+                        ovs_sync_status.staged |= ct_zone_sync_status.staged;
+                        ovs_sync_status.pending |= ct_zone_sync_status.pending;
+                    }
+                    if (bfd_chassis_data) {
+                        stopwatch_start(BFD_RUN_STOPWATCH_NAME, time_msec());
+                        struct ovs_sync_status bfd_sync_status = bfd_run(
+                            ovs_idl_txn,
+                            ovsrec_interface_table_get(ovs_idl_loop.idl),
+                            br_int, &bfd_chassis_data->bfd_chassis,
+                            chassis, sbrec_sb_global_table_get(
+                                         ovnsb_idl_loop.idl),
+                            ovs_table);
+                        stopwatch_stop(BFD_RUN_STOPWATCH_NAME, time_msec());
+                        ovs_sync_status.staged |= bfd_sync_status.staged;
+                        ovs_sync_status.pending |= bfd_sync_status.pending;
                     }
 
                     runtime_data = engine_get_data(&en_runtime_data);
@@ -9344,17 +9338,14 @@ main(int argc, char *argv[])
                                 poll_immediate_wake();
                             }
                         }
-                        if (ovs_idl_txn) {
-                            struct ovs_sync_status qos_sync_status =
-                                update_qos(
-                                     sbrec_port_binding_by_name,
-                                     ovs_idl_txn, ovsrec_port_by_qos,
-                                     ovsrec_qos_table_get(ovs_idl_loop.idl),
-                                     &runtime_data->qos_map,
-                                     ovs_table, bridge_table);
-                            ovs_sync_status.staged |= qos_sync_status.staged;
-                            ovs_sync_status.pending |= qos_sync_status.pending;
-                        }
+                        struct ovs_sync_status qos_sync_status =
+                            update_qos(sbrec_port_binding_by_name,
+                                       ovs_idl_txn, ovsrec_port_by_qos,
+                                       ovsrec_qos_table_get(ovs_idl_loop.idl),
+                                       &runtime_data->qos_map,
+                                       ovs_table, bridge_table);
+                        ovs_sync_status.staged |= qos_sync_status.staged;
+                        ovs_sync_status.pending |= qos_sync_status.pending;
                     }
 
                     mac_cache_data = engine_get_data(&en_mac_cache);
