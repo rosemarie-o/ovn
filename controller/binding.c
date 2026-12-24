@@ -255,30 +255,55 @@ add_or_del_qos_port(const char *ovn_port, bool add)
 #define OVN_QOS_MAX_RATE    34359738360ULL
 
 /* Creates or updates the Qos and Queue rows on ovs port 'port'.
+ * Returns true if OVN owns the QoS, false otherwise.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */
-static struct ovs_sync_status
+static bool
 add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
                         const struct ovsrec_port *port,
                         const struct ovsrec_interface *iface,
                         unsigned long long min_rate,
                         unsigned long long max_rate,
                         unsigned long long burst,
-                        uint32_t queue_id, const char *ovn_port)
+                        uint32_t queue_id, const char *ovn_port,
+                        struct ovs_sync_status *ovs_sync_status)
 {
-    struct ovs_sync_status ovs_sync_status = {
-        .staged = false, .pending = false };
-
     const struct ovsrec_qos *qos = port->qos;
     if (qos && !smap_get_bool(&qos->external_ids, "ovn_qos", false)) {
         /* External configured QoS, do not overwrite it. */
-        return ovs_sync_status;
+        return false;
     }
 
-    ovs_sync_status.pending = true;
+    struct smap queue_other_config = SMAP_INITIALIZER(&queue_other_config);
+    smap_add_format(&queue_other_config, "max-rate", "%llu", max_rate);
+    smap_add_format(&queue_other_config, "min-rate", "%llu", min_rate);
+    smap_add_format(&queue_other_config, "burst", "%llu", burst);
+    const struct smap queue_external_ids =
+        SMAP_CONST1(&queue_external_ids, "ovn_port", ovn_port);
+
+    struct ovsrec_queue *queue = NULL;
+    for (size_t i = 0; qos && i < qos->n_queues; i++) {
+        const char *p =
+            smap_get(&qos->value_queues[i]->external_ids, "ovn_port");
+        if (p && !strcmp(p, ovn_port)) {
+            queue = qos->value_queues[i];
+            break;
+        }
+    }
+
+    if (queue
+        && smap_equal(&queue->other_config, &queue_other_config)
+        && smap_equal(&queue->external_ids, &queue_external_ids)) {
+        /* Already configured, e.g. after a restart.  Nothing to write. */
+        smap_destroy(&queue_other_config);
+        return true;
+    }
+
+    ovs_sync_status->pending = true;
     if (!ovs_idl_txn) {
-        return ovs_sync_status;
+        smap_destroy(&queue_other_config);
+        return false;
     }
 
     struct smap external_ids = SMAP_INITIALIZER(&external_ids);
@@ -308,35 +333,22 @@ add_ovs_qos_table_entry(struct ovsdb_idl_txn *ovs_idl_txn,
         ovsrec_qos_set_external_ids(qos, &external_ids);
         smap_clear(&external_ids);
     }
-
-    struct ovsrec_queue *queue = NULL;
-    for (size_t i = 0; i < qos->n_queues; i++) {
-        const char *p =
-            smap_get(&qos->value_queues[i]->external_ids, "ovn_port");
-        if (p && !strcmp(p, ovn_port)) {
-            queue = qos->value_queues[i];
-            break;
-        }
-    }
+    smap_destroy(&other_config);
+    smap_destroy(&external_ids);
 
     if (!queue) {
         queue = ovsrec_queue_insert(ovs_idl_txn);
         ovsrec_qos_update_queues_setkey(qos, queue_id, queue);
     }
 
-    smap_add_format(&other_config, "max-rate", "%llu", max_rate);
-    smap_add_format(&other_config, "min-rate", "%llu", min_rate);
-    smap_add_format(&other_config, "burst", "%llu", burst);
     ovsrec_queue_verify_other_config(queue);
-    ovsrec_queue_set_other_config(queue, &other_config);
-    smap_destroy(&other_config);
+    ovsrec_queue_set_other_config(queue, &queue_other_config);
+    smap_destroy(&queue_other_config);
 
-    smap_add(&external_ids, "ovn_port", ovn_port);
     ovsrec_queue_verify_external_ids(queue);
-    ovsrec_queue_set_external_ids(queue, &external_ids);
-    smap_destroy(&external_ids);
-    ovs_sync_status.staged = true;
-    return ovs_sync_status;
+    ovsrec_queue_set_external_ids(queue, &queue_external_ids);
+    ovs_sync_status->staged = true;
+    return true;
 }
 
 /* Removes from the OVS database the Queue row (and, if it was the last one,
@@ -450,12 +462,12 @@ configure_qos(const struct sbrec_port_binding *pb,
         }
         if (iface) {
             /* Add new QoS entries. */
-            ovs_sync_status = add_ovs_qos_table_entry(ovs_idl_txn, port,
-                                                      iface, min_rate,
-                                                      max_rate, burst,
-                                                      queue_id,
-                                                      pb->logical_port);
-            if (ovs_sync_status.staged) {
+            if (add_ovs_qos_table_entry(ovs_idl_txn, port,
+                                        iface, min_rate,
+                                        max_rate, burst,
+                                        queue_id,
+                                        pb->logical_port,
+                                        &ovs_sync_status)) {
                 if (!q) {
                     q = xzalloc(sizeof *q);
                     hmap_insert(qos_map, &q->node, hash);
