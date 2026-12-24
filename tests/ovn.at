@@ -19207,6 +19207,7 @@ AT_CLEANUP
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([Mirror - local])
 AT_KEYWORDS([Mirror])
+AT_KEYWORDS([next_cfg nb_cfg])
 ovn_start
 
 check ovn-nbctl ls-add ls1
@@ -19259,8 +19260,16 @@ mirror-to-lp2
 ])
 
 # Update to wrong mirror-id, the mirror should be deleted.
+echo "Checking next_cfg and nb_cfg"
+next_cfg=$(ovs-vsctl get Open_vSwitch . next_cfg)
+ch_cfg=$(fetch_column Chassis_Private nb_cfg name=hv1)
+sleep_ovsdb hv1
 check ovn-nbctl set mirror $uuid1 sink=xxx
+AT_FAIL_IF([ovn-nbctl --timeout=1 --wait=hv sync])
+check_column $ch_cfg Chassis_Private nb_cfg name=hv1
+wake_up_ovsdb hv1
 check ovn-nbctl --wait=hv sync
+AT_CHECK([test $(ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
 AT_CHECK([ovs-vsctl --data=bare --no-heading --columns=name list mirror | grep mirror | sort], [0], [dnl
 mirror-to-lp2
 ])
@@ -41116,6 +41125,7 @@ AT_CLEANUP
 
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([OVN QoS])
+AT_KEYWORDS([next_cfg nb_cfg])
 ovn_start
 
 check ovn-nbctl ls-add ls0
@@ -41222,8 +41232,18 @@ OVS_WAIT_UNTIL([test $(as hv-1 ovs-vsctl list queue | grep -c 'min-rate="1700000
 OVS_WAIT_UNTIL([test $(as hv-1 ovs-vsctl list queue | grep -c 'max-rate="1800000"') -eq 0])
 OVS_WAIT_UNTIL([test $(as hv-1 ovs-vsctl list queue | grep -c 'burst="19000000"') -eq 0])
 
+echo "Checking next_cfg and nb_cfg"
+check ovn-nbctl --wait=hv sync
+next_cfg=$(as hv-2 ovs-vsctl get Open_vSwitch . next_cfg)
+ch_cfg=$(fetch_column Chassis_Private nb_cfg name=hv-2)
+sleep_ovsdb hv-2
 check ovn-nbctl set Logical_Switch_Port lsp2 options:qos_min_rate=410000
+AT_FAIL_IF([ovn-nbctl --timeout=1 --wait=hv sync])
+check_column $ch_cfg Chassis_Private nb_cfg name=hv-2
+wake_up_ovsdb hv-2
 OVS_WAIT_UNTIL([test $(as hv-2 ovs-vsctl list queue | grep -c 'min-rate="410000"') -eq 1])
+check ovn-nbctl --wait=hv sync
+AT_CHECK([test $(as hv-2 ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
 
 check ovn-nbctl remove Logical_Switch_Port lsp2 options qos_min_rate=410000
 check ovn-nbctl remove Logical_Switch_Port lsp2 options qos_max_rate=500000
@@ -48812,6 +48832,7 @@ AT_CLEANUP
 
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([--wait=hv waits for patch port flows])
+AT_KEYWORDS([next_cfg nb_cfg])
 
 ovn_start
 
@@ -48832,6 +48853,7 @@ wait_for_ports_up
 check ovn-nbctl --wait=hv sync
 n_flows=$(ovs-ofctl dump-flows br-int | wc -l)
 nb_cfg=$(fetch_column nb:NB_Global nb_cfg)
+next_cfg=$(ovs-vsctl get Open_vSwitch . next_cfg)
 
 sleep_ovsdb hv1
 
@@ -48842,10 +48864,17 @@ check ovn-nbctl --wait=sb lsp-add-localnet-port ls1 ln1 phys
 # Wait for ovn-controller to process the localnet port change before
 # pausing ovs-vswitchd.
 OVS_WAIT_UNTIL([test "$(ovs-ofctl dump-flows br-int | wc -l)" -gt $n_flows])
+check_column $nb_cfg Chassis_Private nb_cfg name=hv1
 
 # Pause ovs-vswitchd so it cannot assign ofport when ovsdb wakes up.
 sleep_ovs hv1
 wake_up_ovsdb hv1
+
+echo "Checking next_cfg and nb_cfg"
+# The patch port write bumps next_cfg, but ovs-vswitchd is asleep so
+# cur_cfg cannot catch up and nb_cfg must not advance.
+OVS_WAIT_UNTIL([test $(ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
+check_column $nb_cfg Chassis_Private nb_cfg name=hv1
 
 # ovn-controller is now notified about patch port creation, but
 # ovs-vswitchd is asleep so ofport is not assigned.  --wait=hv must

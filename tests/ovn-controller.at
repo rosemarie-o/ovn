@@ -337,6 +337,7 @@ AT_CLEANUP
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - change Encap properties])
 AT_KEYWORDS([ovn])
+AT_KEYWORDS([next_cfg nb_cfg])
 ovn_start
 
 net_add n1
@@ -365,8 +366,18 @@ OVS_WAIT_UNTIL([check_tunnel_property type vxlan])
 # in the previous step and, as a result, will end up creating another tunnel,
 # ie. we can't just lookup using "ovn-fakech-0". So, need to use the same IP
 # as above, i.e 192.168.0.2, here.
+echo "Checking next_cfg and nb_cfg"
+check ovn-nbctl --wait=hv sync
+next_cfg=$(ovs-vsctl get Open_vSwitch . next_cfg)
+ch_cfg=$(fetch_column Chassis_Private nb_cfg name=hv)
+sleep_ovsdb hv
 encap_uuid=$(ovn-sbctl add chassis fakechassis encaps @encap -- --id=@encap create encap type=geneve ip="192.168.0.2")
+AT_FAIL_IF([ovn-nbctl --timeout=1 --wait=hv sync])
+check_column $ch_cfg Chassis_Private nb_cfg name=hv
+wake_up_ovsdb hv
 OVS_WAIT_UNTIL([check_tunnel_property type geneve])
+check ovn-nbctl --wait=hv sync
+AT_CHECK([test $(ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
 
 # Check that changes within an encap row are propagated
 check ovn-sbctl set encap ${encap_uuid} ip=192.168.0.2
@@ -3569,6 +3580,7 @@ AT_CLEANUP
 
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - CT zone limit])
+AT_KEYWORDS([next_cfg nb_cfg])
 ovn_start
 
 net_add n1
@@ -3633,7 +3645,16 @@ lsp=$(get_zone_num "$ct_zones" lsp)
 
 wait_ovs_ct_limit_count 0
 
-check ovn-nbctl --wait=hv set Logical_Router lr options:ct-zone-limit=5
+echo "Checking next_cfg and nb_cfg"
+next_cfg=$(ovs-vsctl get Open_vSwitch . next_cfg)
+ch_cfg=$(fetch_column Chassis_Private nb_cfg name=hv1)
+sleep_ovsdb hv1
+check ovn-nbctl set Logical_Router lr options:ct-zone-limit=5
+AT_FAIL_IF([ovn-nbctl --timeout=1 --wait=hv sync])
+check_column $ch_cfg Chassis_Private nb_cfg name=hv1
+wake_up_ovsdb hv1
+check ovn-nbctl --wait=hv sync
+AT_CHECK([test $(ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
 wait_ovs_ct_limit_count 2
 check_ovs_ct_limit $lr_dnat 5
 check_ovs_ct_limit $lr_snat 5
@@ -4417,6 +4438,7 @@ check ovn-nbctl --wait=hv sync
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - HA gateway I-P for ref_chassis and BFD changes])
 AT_KEYWORDS([ovn ha-ref-chassis])
+AT_KEYWORDS([next_cfg nb_cfg])
 
 HA_GW_REF_CHASSIS_SETUP([20], [10])
 
@@ -4469,6 +4491,19 @@ for gw in gw1 gw2; do
 done
 CHECK_AFTER_RECOMPUTE([gw1], [gw1])
 CHECK_AFTER_RECOMPUTE([gw2], [gw2])
+
+# Changing BFD parameters rewrites Interface bfd on gw1.  nb_cfg must not
+# advance while ovsdb-server is asleep and the change is pending.
+echo "Checking next_cfg and nb_cfg"
+next_cfg=$(as gw1 ovs-vsctl get Open_vSwitch . next_cfg)
+ch_cfg=$(fetch_column Chassis_Private nb_cfg name=gw1)
+sleep_ovsdb gw1
+check ovn-nbctl set NB_Global . options:bfd-mult=5
+AT_FAIL_IF([ovn-nbctl --timeout=1 --wait=hv sync])
+check_column $ch_cfg Chassis_Private nb_cfg name=gw1
+wake_up_ovsdb gw1
+check ovn-nbctl --wait=hv sync
+AT_CHECK([test $(as gw1 ovs-vsctl get Open_vSwitch . next_cfg) -gt $next_cfg])
 
 OVN_CLEANUP([gw1],[gw2],[hv1],[hv2])
 AT_CLEANUP
