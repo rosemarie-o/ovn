@@ -9371,6 +9371,7 @@ main(int argc, char *argv[])
                      * never succeed on the same iteration as a write, which is
                      * okay, because cur_cfg has to catch up. */
                     if (!ovs_sync_status.pending &&
+                        !ovs_idl_loop.committing_txn &&
                         all_ofports_assigned(br_int) &&
                         cfg && cfg->cur_cfg >= cfg->next_cfg) {
                         /* Snapshot (nb_cfg, sb_ts) atomically from SB_Global
