@@ -254,8 +254,7 @@ add_or_del_qos_port(const char *ovn_port, bool add)
  * interfaces. */
 #define OVN_QOS_MAX_RATE    34359738360ULL
 
-/* Creates or updates, on the OVS egress 'port', the Qos and Queue rows that
- * implement the QoS configuration requested for 'ovn_port'.
+/* Creates or updates the Qos and Queue rows on ovs port 'port'.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */
@@ -403,8 +402,7 @@ remove_stale_qos_entry(struct ovsdb_idl_txn *ovs_idl_txn,
     return ovs_sync_status;
 }
 
-/* Brings the OVS QoS configuration in line with the QoS options of 'pb',
- * removing any stale configuration if QoS is no longer requested for it.
+/* Updates the OVS QoS configuration to match that of 'pb'.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */
@@ -476,8 +474,7 @@ configure_qos(const struct sbrec_port_binding *pb,
     return ovs_sync_status;
 }
 
-/* Applies the QoS configuration changes that were recorded for the ports
- * added to or removed from this chassis since the last call.
+/* Applies the QoS config changes for new & removed ports.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */

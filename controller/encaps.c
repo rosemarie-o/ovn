@@ -65,9 +65,9 @@ struct tunnel_ctx {
     const struct sbrec_chassis *this_chassis;
     bool is_ha_chassis_member;
 
-    /* 'ovs_txn' may be NULL, in which case changes are only recorded as
-     * pending. */
-    struct ovs_sync_status sync;
+    /* Set pending=true if any write to ovs is intended, and staged=true if any
+     * write was done (only when there's an ovs_idl_txn). */
+    struct ovs_sync_status ovs_sync_status;
 };
 
 struct tunnel_node {
@@ -310,20 +310,20 @@ tunnel_add(struct tunnel_ctx *tc,
                                          "transient");
         if (tc->is_ha_chassis_member) {
             if (!transient || strcmp(transient, "true")) {
-                tc->sync.pending = true;
+                tc->ovs_sync_status.pending = true;
                 if (tc->ovs_txn) {
                     ovsrec_port_update_other_config_setkey(tunnel->port,
                                                            "transient",
                                                            "true");
-                    tc->sync.staged = true;
+                    tc->ovs_sync_status.staged = true;
                 }
             }
         } else if (transient) {
-            tc->sync.pending = true;
+            tc->ovs_sync_status.pending = true;
             if (tc->ovs_txn) {
                 ovsrec_port_update_other_config_delkey(tunnel->port,
                                                        "transient");
-                tc->sync.staged = true;
+                tc->ovs_sync_status.staged = true;
             }
         }
 
@@ -331,7 +331,7 @@ tunnel_add(struct tunnel_ctx *tc,
             /* We must be upgrading from an older version. We can reuse the
              * existing tunnel, but needs to update the tunnel's ID to the new
              * format. */
-            tc->sync.pending = true;
+            tc->ovs_sync_status.pending = true;
             if (tc->ovs_txn) {
                 ovsrec_port_update_external_ids_setkey(tunnel->port,
                                                        OVN_TUNNEL_ID,
@@ -339,7 +339,7 @@ tunnel_add(struct tunnel_ctx *tc,
                 ovsrec_interface_update_external_ids_setkey(
                     tunnel->port->interfaces[0], OVN_TUNNEL_ID,
                     tunnel_entry_id);
-                tc->sync.staged = true;
+                tc->ovs_sync_status.staged = true;
             }
 
             shash_find_and_delete(&tc->tunnel, tunnel_entry_id_old);
@@ -361,7 +361,7 @@ tunnel_add(struct tunnel_ctx *tc,
         goto exit;
     }
 
-    tc->sync.pending = true;
+    tc->ovs_sync_status.pending = true;
     if (!tc->ovs_txn) {
         sset_add_and_free(&tc->port_names, port_name);
         goto exit;
@@ -386,7 +386,7 @@ tunnel_add(struct tunnel_ctx *tc,
     }
 
     ovsrec_bridge_update_ports_addvalue(tc->br_int, port);
-    tc->sync.staged = true;
+    tc->ovs_sync_status.staged = true;
 
     sset_add_and_free(&tc->port_names, port_name);
 
@@ -581,7 +581,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
             shash_find_and_delete(&tc->evpn_tunnels, name);
 
         if (!port) {
-            tc->sync.pending = true;
+            tc->ovs_sync_status.pending = true;
             if (!tc->ovs_txn) {
                 free(name);
                 continue;
@@ -594,11 +594,11 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
             ovsrec_port_set_external_ids(port, &id);
 
             ovsrec_bridge_update_ports_addvalue(tc->br_int, port);
-            tc->sync.staged = true;
+            tc->ovs_sync_status.staged = true;
         }
 
         if (!is_evpn_tunnel_port(port, vxlan_port)) {
-            tc->sync.pending = true;
+            tc->ovs_sync_status.pending = true;
             if (tc->ovs_txn) {
                 struct ovsrec_interface *iface =
                     ovsrec_interface_insert(tc->ovs_txn);
@@ -613,7 +613,7 @@ create_evpn_tunnels(struct tunnel_ctx *tc)
                 ovsrec_port_set_external_ids(port, &id);
 
                 ovsrec_port_set_interfaces(port, &iface, 1);
-                tc->sync.staged = true;
+                tc->ovs_sync_status.staged = true;
             }
         }
 
@@ -665,7 +665,7 @@ flow_based_tunnel_ensure(struct tunnel_ctx *tc, const char *tunnel_type,
         return;
     }
 
-    tc->sync.pending = true;
+    tc->ovs_sync_status.pending = true;
     if (!tc->ovs_txn) {
         return;
     }
@@ -727,7 +727,7 @@ flow_based_tunnel_ensure(struct tunnel_ctx *tc, const char *tunnel_type,
 
     /* Add to bridge. */
     ovsrec_bridge_update_ports_addvalue(tc->br_int, port);
-    tc->sync.staged = true;
+    tc->ovs_sync_status.staged = true;
 
     VLOG_INFO("Created flow-based %s tunnel port: %s", tunnel_type, port_name);
 
@@ -823,11 +823,11 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
         .this_chassis = this_chassis,
         .ovs_table = ovs_table,
         .is_ha_chassis_member = is_ha_chassis_member,
-        .sync = { .staged = false, .pending = false },
+        .ovs_sync_status = { .staged = false, .pending = false },
     };
 
     if (!ovnsb_idl_txn || !br_int) {
-        return tc.sync;
+        return tc.ovs_sync_status;
     }
 
     bool use_flow_based = is_flow_based_tunnels_enabled(ovs_table,
@@ -850,8 +850,8 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
             }
             clear_sync_status = clear_old_tunnels(ovs_idl_txn, br,
                                                   tunnel_prefix, prefix_len);
-            tc.sync.staged |= clear_sync_status.staged;
-            tc.sync.pending |= clear_sync_status.pending;
+            tc.ovs_sync_status.staged |= clear_sync_status.staged;
+            tc.ovs_sync_status.pending |= clear_sync_status.pending;
         }
 
         free(tunnel_prefix);
@@ -868,8 +868,8 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
         if (old_br_int) {
             clear_sync_status = clear_old_tunnels(ovs_idl_txn, old_br_int,
                                                   "", 0);
-            tc.sync.staged |= clear_sync_status.staged;
-            tc.sync.pending |= clear_sync_status.pending;
+            tc.ovs_sync_status.staged |= clear_sync_status.staged;
+            tc.ovs_sync_status.pending |= clear_sync_status.pending;
         }
 
         if (ovs_idl_txn) {
@@ -905,10 +905,10 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
                 } else {
                     /* Duplicate port for tunnel-id. Arbitrarily choose
                      * to delete this one. */
-                    tc.sync.pending = true;
+                    tc.ovs_sync_status.pending = true;
                     if (ovs_idl_txn) {
                         ovsrec_bridge_update_ports_delvalue(br_int, port);
-                        tc.sync.staged = true;
+                        tc.ovs_sync_status.staged = true;
                     }
                     free(tunnel);
                 }
@@ -933,10 +933,10 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
     struct shash_node *node;
     SHASH_FOR_EACH_SAFE (node, &tc.tunnel) {
         struct tunnel_node *tunnel = node->data;
-        tc.sync.pending = true;
+        tc.ovs_sync_status.pending = true;
         if (ovs_idl_txn) {
             ovsrec_bridge_update_ports_delvalue(tunnel->bridge, tunnel->port);
-            tc.sync.staged = true;
+            tc.ovs_sync_status.staged = true;
         }
         shash_delete(&tc.tunnel, node);
         free(tunnel);
@@ -945,10 +945,10 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
     /* Delete any stale EVPN tunnels. */
     SHASH_FOR_EACH_SAFE (node, &tc.evpn_tunnels) {
         const struct ovsrec_port *port = node->data;
-        tc.sync.pending = true;
+        tc.ovs_sync_status.pending = true;
         if (ovs_idl_txn) {
             ovsrec_bridge_update_ports_delvalue(br_int, port);
-            tc.sync.staged = true;
+            tc.ovs_sync_status.staged = true;
         }
         shash_delete(&tc.evpn_tunnels, node);
     }
@@ -956,7 +956,7 @@ encaps_run(struct ovsdb_idl_txn *ovs_idl_txn,
     shash_destroy(&tc.tunnel);
     sset_destroy(&tc.port_names);
     shash_destroy(&tc.evpn_tunnels);
-    return tc.sync;
+    return tc.ovs_sync_status;
 }
 
 /* Returns true if the database is all cleaned up, false if more work is

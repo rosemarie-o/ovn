@@ -180,8 +180,7 @@ bfd_calculate_chassis(
     }
 }
 
-/* Enables or disables BFD on the tunnel interfaces of 'br_int', as required
- * by 'bfd_chassis'.
+/* Enables or disables BFD on the tunnel interfaces of 'br_int'.
  *
  * Sets 'ovs_sync_status' pending=true if any write to ovs is intended, and
  * staged=true if any write was done (only when there's an ovs_idl_txn). */
