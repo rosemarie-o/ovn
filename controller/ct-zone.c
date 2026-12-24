@@ -305,6 +305,21 @@ ct_zones_commit(const struct ovsrec_bridge *br_int,
         return ovs_sync_status;
     }
 
+    if (!ovs_dp) {
+        /* No Datapath row, which happens when there is no ovs txn.  Any zone
+         * waiting to be written to the db means OVS isn't in sync yet. */
+        struct shash_node *iter;
+        SHASH_FOR_EACH (iter, &ctx->pending) {
+            struct ct_zone_pending_entry *ctzpe = iter->data;
+            if (ctzpe->state == CT_ZONE_DB_QUEUED
+                || ctzpe->state == CT_ZONE_DB_SENT) {
+                ovs_sync_status.pending = true;
+                break;
+            }
+        }
+        return ovs_sync_status;
+    }
+
     struct ovsrec_ct_zone **all_zones =
             xzalloc(sizeof *all_zones * (MAX_CT_ZONES + 1));
     for (size_t i = 0; i < ovs_dp->n_ct_zones; i++) {
